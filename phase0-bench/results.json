@@ -1,0 +1,510 @@
+{
+  "timestamp": "2026-12-22T00:38:08",
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.2",
+    "node": "v24.14.1",
+    "cpu": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "gpus": [
+      "Intel(R) UHD Graphics (32.0.101.6790)",
+      "NVIDIA GeForce RTX 4060 Laptop GPU (32.0.15.7260)"
+    ],
+    "webview2_runtime": "159.0.4402.72",
+    "rust_toolchain": "NOT_INSTALLED (rustc/cargo/MSVC missing)"
+  },
+  "bench1_memory": {
+    "timestamp": "2026-12-22T00:15:09",
+    "note": "Edge --app refused to load local pages inside the test sandbox (hits=[] even with --no-sandbox, though its browser shell still occupied ~267.7 MB WS across 13 processes). Chrome --app with HTTP hit verification was therefore used to measure the real Chromium multi-process runtime floor (--no-sandbox was required solely inside the sandboxed test harness). Note that embedded Tauri v2 WebView2 is leaner than a full Chrome browser shell, so exact WebView2 vs winit+wgpu RSS should be re-verified after Rust install. Native Win32 UpdateLayeredWindow serves as the zero-Chromium lower-bound proxy.",
+    "cases": [
+      {
+        "name": "(A0) Chrome App Blank Floor (about:blank)",
+        "ok": true,
+        "httpHits": [],
+        "procCountMedian": 11,
+        "wsMbMedian": 642.4,
+        "wsMbPeak": 648.97,
+        "privMbMedian": 316.66,
+        "privMbPeak": 323.4,
+        "samples": 8,
+        "wsSeries": [
+          648.63,
+          648.96,
+          648.96,
+          648.97,
+          635.76,
+          636.17,
+          631.76,
+          631.77
+        ],
+        "privSeries": [
+          323.21,
+          323.39,
+          323.39,
+          323.4,
+          309.78,
+          310.11,
+          305.5,
+          305.5
+        ]
+      },
+      {
+        "name": "(A1) Chrome App Heavy 7-Pass + SPA-Sim",
+        "ok": true,
+        "httpHits": [
+          "/widget_heavy_spa.html",
+          "/favicon.ico"
+        ],
+        "procCountMedian": 9,
+        "wsMbMedian": 562.78,
+        "wsMbPeak": 564.75,
+        "privMbMedian": 299.35,
+        "privMbPeak": 301.01,
+        "samples": 8,
+        "wsSeries": [
+          557.15,
+          561.93,
+          563.68,
+          560.07,
+          563.68,
+          564.75,
+          563.64,
+          558.77
+        ],
+        "privSeries": [
+          294.65,
+          299.28,
+          300.9,
+          296.56,
+          300.18,
+          301.01,
+          299.41,
+          294.43
+        ]
+      },
+      {
+        "name": "(A2) Chrome App Vanilla Zero-Framework + 1-Pass",
+        "ok": true,
+        "httpHits": [
+          "/widget_vanilla.html",
+          "/favicon.ico"
+        ],
+        "procCountMedian": 9,
+        "wsMbMedian": 494.83,
+        "wsMbPeak": 503.43,
+        "privMbMedian": 232.6,
+        "privMbPeak": 241.59,
+        "samples": 8,
+        "wsSeries": [
+          503.29,
+          503.43,
+          503.1,
+          494.77,
+          494.9,
+          494.11,
+          486.94,
+          487.02
+        ],
+        "privSeries": [
+          241.33,
+          241.59,
+          241.13,
+          232.54,
+          232.66,
+          231.81,
+          223.5,
+          223.75
+        ]
+      },
+      {
+        "name": "(B) Native Win32 Layered Transparent Widget",
+        "ok": true,
+        "procCountMedian": 1,
+        "wsMbMedian": 28.04,
+        "wsMbPeak": 28.31,
+        "privMbMedian": 22.53,
+        "privMbPeak": 22.79,
+        "samples": 9,
+        "framesRendered": 213,
+        "elapsedSec": 10.05
+      }
+    ],
+    "a2_vs_native_ws_ratio": 17.65,
+    "gate_threshold_ws_mb": 85.0,
+    "verdict": "PIVOT_TO_NATIVE_WGPU_WIDGET"
+  },
+  "bench2_webgl": {
+    "timestamp": "2026-12-22T00:09:43",
+    "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "vendor": "Google Inc. (Intel)",
+    "has_timer_query": true,
+    "results": [
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "baseline_7pass_realtime",
+        "size": 512,
+        "drawCallsPerFrame": 8,
+        "bakeMs": 0,
+        "okLabMs": 57.5,
+        "gpuUsMean": 939.45,
+        "gpuUsP50": 938.85,
+        "gpuUsP95": 944.69,
+        "gpuUsP99": 948.59,
+        "rafMsMean": 0.195,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_a_1pass_baked_live_fluid",
+        "size": 512,
+        "drawCallsPerFrame": 2,
+        "bakeMs": 0,
+        "okLabMs": 57.5,
+        "gpuUsMean": 482.74,
+        "gpuUsP50": 478.18,
+        "gpuUsP95": 507.03,
+        "gpuUsP99": 541.88,
+        "rafMsMean": 0.175,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_b_1pass_baked_frozen_fluid",
+        "size": 512,
+        "drawCallsPerFrame": 1,
+        "bakeMs": 0.1,
+        "okLabMs": 57.5,
+        "gpuUsMean": 399.75,
+        "gpuUsP50": 399.27,
+        "gpuUsP95": 429.89,
+        "gpuUsP99": 462.45,
+        "rafMsMean": 0.158,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_c_1pass_baked_glitter_holo",
+        "size": 512,
+        "drawCallsPerFrame": 1,
+        "bakeMs": 0,
+        "okLabMs": 57.5,
+        "gpuUsMean": 441.52,
+        "gpuUsP50": 440.73,
+        "gpuUsP95": 448.91,
+        "gpuUsP99": 454.22,
+        "rafMsMean": 0.123,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_d_eco_css_compositor",
+        "size": 512,
+        "drawCallsPerFrame": 0,
+        "bakeMs": 0,
+        "okLabMs": 57.5,
+        "gpuUsMean": 0,
+        "gpuUsP50": 0,
+        "gpuUsP95": 0,
+        "gpuUsP99": 0,
+        "rafMsMean": 4.092,
+        "validQueries": 0,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_e_idle_paused",
+        "size": 512,
+        "drawCallsPerFrame": 0,
+        "bakeMs": 0,
+        "okLabMs": 57.5,
+        "gpuUsMean": 0,
+        "gpuUsP50": 0,
+        "gpuUsP95": 0,
+        "gpuUsP99": 0,
+        "rafMsMean": 0,
+        "validQueries": 0,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "baseline_7pass_realtime",
+        "size": 1024,
+        "drawCallsPerFrame": 8,
+        "bakeMs": 0,
+        "okLabMs": 7.8,
+        "gpuUsMean": 3430.51,
+        "gpuUsP50": 3423.85,
+        "gpuUsP95": 3501.25,
+        "gpuUsP99": 3538.59,
+        "rafMsMean": 0.123,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_a_1pass_baked_live_fluid",
+        "size": 1024,
+        "drawCallsPerFrame": 2,
+        "bakeMs": 0,
+        "okLabMs": 7.8,
+        "gpuUsMean": 1602.06,
+        "gpuUsP50": 1587.76,
+        "gpuUsP95": 1675.94,
+        "gpuUsP99": 1697.24,
+        "rafMsMean": 0.081,
+        "validQueries": 300,
+        "disjointCount": 0
+      },
+      {
+        "vendor": "Google Inc. (Intel)",
+        "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+        "hasTimerQuery": true,
+        "mode": "opt_b_1pass_baked_frozen_fluid",
+        "size": 1024,
+        "drawCallsPerFrame": 1,
+        "bakeMs": 0,
+        "okLabMs": 7.8,
+        "gpuUsMean": 1521.85,
+        "gpuUsP50": 1517.19,
+        "gpuUsP95": 1570.88,
+        "gpuUsP99": 1603.8,
+        "rafMsMean": 0.067,
+        "validQueries": 300,
+        "disjointCount": 0
+      }
+    ],
+    "speedups": {
+      "512_opt_a_vs_baseline": 1.95,
+      "512_opt_b_vs_baseline": 2.35,
+      "1024_opt_a_vs_baseline": 2.14,
+      "1024_opt_b_vs_baseline": 2.25
+    },
+    "visual_parity": {
+      "baseline_vs_opt_a_psnr_db": 37.71,
+      "baseline_vs_opt_a_ssim": 0.9888,
+      "corners_alpha_baseline": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "corners_alpha_opt_a": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "disc_sample_rgb_baseline": [
+        196,
+        108,
+        85
+      ],
+      "disc_sample_rgb_opt_a": [
+        196,
+        108,
+        85
+      ],
+      "transparent_corners_ok": true,
+      "non_blank_disc_ok": true
+    },
+    "renders_dir": "G:\\Vinyl-Studio\\phase0-bench\\bench2-webgl\\renders"
+  },
+  "bench3_dsp": {
+    "timestamp": "2026-12-22T00:06:40",
+    "memory": {
+      "full_5min_f32_stereo_mb": 100.94,
+      "sliding_pm4s_window_mb": 2.69,
+      "reduction_ratio": 37.5,
+      "max_window_drift_frames": 66149
+    },
+    "quality": {
+      "zero_crossings_tested": 100,
+      "baseline_nn_max_delta": 0.223,
+      "opt_hermite_max_delta": 0.15295,
+      "click_reduction_ratio": 1.46,
+      "baseline_nn_p999_delta": 0.1897,
+      "opt_hermite_p999_delta": 0.11418,
+      "varispeed_073x_snr_nn_db": 27.72,
+      "varispeed_073x_snr_hermite_db": 89.41,
+      "snr_gain_db": 61.69,
+      "oob_baseline": 0,
+      "oob_opt": 0
+    },
+    "realtime_block_throughput_js": {
+      "blocks": 10000,
+      "blockFrames": 256,
+      "sampleRate": 44100,
+      "budgetUs": 5805,
+      "meanUs": 9.82,
+      "p50Us": 8.8,
+      "p95Us": 10.8,
+      "p999Us": 80.8,
+      "realtimeHeadroomX": 71.8,
+      "heapDeltaBytes": 538016,
+      "sinkCheck": -0.731954
+    },
+    "rust_pending_note": "Rust cpal + assert_no_alloc callback proof awaits rustup/MSVC installation."
+  },
+  "bench4_library": {
+    "timestamp": "2026-12-22T00:08:33",
+    "library_albums": 500,
+    "library_tracks": 5000,
+    "library_disk_mb": 133.8,
+    "baseline": {
+      "mode": "baseline_naive_serial",
+      "elapsed_s": 73.907,
+      "tracks": 5000,
+      "albums": 500,
+      "image_decodes": 5000,
+      "unique_cover_hashes": 500
+    },
+    "optimized_cold": {
+      "mode": "optimized_parallel_dedup_wal",
+      "elapsed_s": 1.872,
+      "tracks": 5000,
+      "albums": 500,
+      "image_decodes": 450,
+      "unique_cover_hashes": 450,
+      "workers": 8
+    },
+    "hot_incremental": {
+      "mode": "hot_incremental_rescan",
+      "elapsed_ms": 674.88,
+      "total_files_checked": 5000,
+      "mutated_detected": 3,
+      "expected_mutated": 3,
+      "exact_match": true
+    },
+    "speedups": {
+      "cold_scan_speedup_x": 39.48,
+      "hot_vs_baseline_cold_x": 109.5,
+      "image_decode_reduction_x": 11.11
+    },
+    "assertions_passed": true
+  },
+  "bench5_idle_hittest": {
+    "timestamp": "2026-12-22T00:11:24",
+    "selftest": {
+      "selftest_ok": true,
+      "center": 1,
+      "edge_in": 1,
+      "edge_out": -1,
+      "corner": -1
+    },
+    "poll30hz": {
+      "mode": "poll30hz",
+      "elapsedSec": 12.01,
+      "pollWakeups": 255,
+      "wakeupsPerSec": 21.23,
+      "nchittestCalls": 0,
+      "cpuDeltaMs": 0.0,
+      "workingSetMb": 26.92,
+      "privateMb": 21.79
+    },
+    "nchittest": {
+      "mode": "nchittest",
+      "elapsedSec": 12.024,
+      "pollWakeups": 0,
+      "wakeupsPerSec": 0.0,
+      "nchittestCalls": 0,
+      "cpuDeltaMs": 0.0,
+      "workingSetMb": 26.88,
+      "privateMb": 21.77
+    },
+    "paused_webgl_draw_calls_from_bench2": 0,
+    "wakeup_reduction_pct": 100.0
+  },
+  "source_files": [
+    {
+      "path": "bench1-memory/run_bench1.py",
+      "lines": 391,
+      "bytes": 13908,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench1-memory/run_bench1.py"
+    },
+    {
+      "path": "bench1-memory/widget_heavy_spa.html",
+      "lines": 82,
+      "bytes": 3184,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench1-memory/widget_heavy_spa.html"
+    },
+    {
+      "path": "bench1-memory/widget_native.cs",
+      "lines": 283,
+      "bytes": 9801,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench1-memory/widget_native.cs"
+    },
+    {
+      "path": "bench1-memory/widget_vanilla.html",
+      "lines": 61,
+      "bytes": 2236,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench1-memory/widget_vanilla.html"
+    },
+    {
+      "path": "bench2-webgl/run_bench2.py",
+      "lines": 192,
+      "bytes": 7231,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench2-webgl/run_bench2.py"
+    },
+    {
+      "path": "bench2-webgl/vinyl_bench.html",
+      "lines": 1284,
+      "bytes": 47635,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench2-webgl/vinyl_bench.html"
+    },
+    {
+      "path": "bench3-dsp/dsp_throughput.mjs",
+      "lines": 110,
+      "bytes": 3843,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench3-dsp/dsp_throughput.mjs"
+    },
+    {
+      "path": "bench3-dsp/run_bench3.py",
+      "lines": 199,
+      "bytes": 8629,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench3-dsp/run_bench3.py"
+    },
+    {
+      "path": "bench4-library/run_bench4.py",
+      "lines": 373,
+      "bytes": 15991,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench4-library/run_bench4.py"
+    },
+    {
+      "path": "bench5-idle-hittest/hittest_bench.cs",
+      "lines": 238,
+      "bytes": 8577,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench5-idle-hittest/hittest_bench.cs"
+    },
+    {
+      "path": "bench5-idle-hittest/run_bench5.py",
+      "lines": 86,
+      "bytes": 3221,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/bench5-idle-hittest/run_bench5.py"
+    },
+    {
+      "path": "run_all.py",
+      "lines": 255,
+      "bytes": 12808,
+      "abs_url": "file:///G:/Vinyl-Studio/phase0-bench/run_all.py"
+    }
+  ]
+}

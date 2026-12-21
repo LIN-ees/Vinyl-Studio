@@ -1,0 +1,120 @@
+{
+  "timestamp": "2026-12-22T00:15:09",
+  "note": "Edge --app refused to load local pages inside the test sandbox (hits=[] even with --no-sandbox, though its browser shell still occupied ~267.7 MB WS across 13 processes). Chrome --app with HTTP hit verification was therefore used to measure the real Chromium multi-process runtime floor (--no-sandbox was required solely inside the sandboxed test harness). Note that embedded Tauri v2 WebView2 is leaner than a full Chrome browser shell, so exact WebView2 vs winit+wgpu RSS should be re-verified after Rust install. Native Win32 UpdateLayeredWindow serves as the zero-Chromium lower-bound proxy.",
+  "cases": [
+    {
+      "name": "(A0) Chrome App Blank Floor (about:blank)",
+      "ok": true,
+      "httpHits": [],
+      "procCountMedian": 11,
+      "wsMbMedian": 642.4,
+      "wsMbPeak": 648.97,
+      "privMbMedian": 316.66,
+      "privMbPeak": 323.4,
+      "samples": 8,
+      "wsSeries": [
+        648.63,
+        648.96,
+        648.96,
+        648.97,
+        635.76,
+        636.17,
+        631.76,
+        631.77
+      ],
+      "privSeries": [
+        323.21,
+        323.39,
+        323.39,
+        323.4,
+        309.78,
+        310.11,
+        305.5,
+        305.5
+      ]
+    },
+    {
+      "name": "(A1) Chrome App Heavy 7-Pass + SPA-Sim",
+      "ok": true,
+      "httpHits": [
+        "/widget_heavy_spa.html",
+        "/favicon.ico"
+      ],
+      "procCountMedian": 9,
+      "wsMbMedian": 562.78,
+      "wsMbPeak": 564.75,
+      "privMbMedian": 299.35,
+      "privMbPeak": 301.01,
+      "samples": 8,
+      "wsSeries": [
+        557.15,
+        561.93,
+        563.68,
+        560.07,
+        563.68,
+        564.75,
+        563.64,
+        558.77
+      ],
+      "privSeries": [
+        294.65,
+        299.28,
+        300.9,
+        296.56,
+        300.18,
+        301.01,
+        299.41,
+        294.43
+      ]
+    },
+    {
+      "name": "(A2) Chrome App Vanilla Zero-Framework + 1-Pass",
+      "ok": true,
+      "httpHits": [
+        "/widget_vanilla.html",
+        "/favicon.ico"
+      ],
+      "procCountMedian": 9,
+      "wsMbMedian": 494.83,
+      "wsMbPeak": 503.43,
+      "privMbMedian": 232.6,
+      "privMbPeak": 241.59,
+      "samples": 8,
+      "wsSeries": [
+        503.29,
+        503.43,
+        503.1,
+        494.77,
+        494.9,
+        494.11,
+        486.94,
+        487.02
+      ],
+      "privSeries": [
+        241.33,
+        241.59,
+        241.13,
+        232.54,
+        232.66,
+        231.81,
+        223.5,
+        223.75
+      ]
+    },
+    {
+      "name": "(B) Native Win32 Layered Transparent Widget",
+      "ok": true,
+      "procCountMedian": 1,
+      "wsMbMedian": 28.04,
+      "wsMbPeak": 28.31,
+      "privMbMedian": 22.53,
+      "privMbPeak": 22.79,
+      "samples": 9,
+      "framesRendered": 213,
+      "elapsedSec": 10.05
+    }
+  ],
+  "a2_vs_native_ws_ratio": 17.65,
+  "gate_threshold_ws_mb": 85.0,
+  "verdict": "PIVOT_TO_NATIVE_WGPU_WIDGET"
+}

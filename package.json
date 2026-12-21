@@ -1,0 +1,16 @@
+{
+  "name": "vinyl-studio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --filter @vinyl-studio/lookdev-studio dev",
+    "build": "pnpm --filter @vinyl-studio/lookdev-studio build",
+    "typecheck": "pnpm --filter @vinyl-studio/core typecheck && pnpm --filter @vinyl-studio/lookdev-studio typecheck",
+    "test": "node --experimental-strip-types --test packages/vinyl-core/test/core.test.ts",
+    "bench:gpu": "python bench/verify_cut1.py"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}

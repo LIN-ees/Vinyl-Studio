@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+bench/renders/_tmp*
+.DS_Store
+Thumbs.db

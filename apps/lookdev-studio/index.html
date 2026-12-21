@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Vinyl Studio — Look-Dev Workbench</title>
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body data-backdrop="studio" data-plinth="naked">
+  <main class="stage" id="stage">
+    <header class="topbar" id="topbar">
+      <div class="brand">
+        <span class="brand-mark"></span>
+        <span class="brand-name">Vinyl Studio</span>
+        <span class="brand-tag">Cut 1.5b · PRISM Spec</span>
+      </div>
+
+      <div class="topbar-right">
+        <div class="swatch-strip" id="swatch-strip" title="Extracted OKLab Palette"></div>
+        <button class="pill telemetry-pill" id="telemetry-toggle" type="button">
+          <span class="dot" id="fluid-dot"></span>
+          <span id="telemetry-summary">GPU — µs · — draws</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="turntable-wrap" id="turntable-wrap">
+      <div class="plinth" id="plinth">
+        <div class="plinth-screw tl"></div>
+        <div class="plinth-screw tr"></div>
+        <div class="plinth-screw bl"></div>
+        <div class="plinth-screw br"></div>
+        <div class="plinth-power-led" id="power-led"></div>
+        <div class="canvas-holder" id="canvas-holder">
+          <canvas id="vinyl-canvas" width="512" height="512"></canvas>
+          <img id="eco-img" alt="Eco baked vinyl record" />
+        </div>
+      </div>
+
+      <div class="track-meta" id="track-meta">
+        <div class="track-title" id="track-title">Midnight Velvet</div>
+        <div class="track-sub" id="track-sub">A1 · Built-in Rhodes Loop · Drop audio or cover art</div>
+      </div>
+    </section>
+
+    <section class="telemetry-drawer hidden" id="telemetry-drawer">
+      <div class="kv"><span>Renderer</span><strong id="t-renderer">—</strong></div>
+      <div class="kv"><span>Frame GPU</span><strong id="t-gpu">—</strong></div>
+      <div class="kv"><span>Bake 4×SSAA</span><strong id="t-bake">—</strong></div>
+      <div class="kv"><span>Draws / Frame</span><strong id="t-draws">—</strong></div>
+      <div class="kv"><span>Fluid FBO</span><strong id="t-fluid">—</strong></div>
+      <div class="kv"><span>Arm State</span><strong id="t-arm">—</strong></div>
+      <div class="kv"><span>Loop FPS</span><strong id="t-fps">—</strong></div>
+    </section>
+
+    <aside class="dock" id="dock">
+      <div class="dock-group">
+        <button class="btn primary" id="btn-play" type="button" title="Space">▶ Play</button>
+        <div class="speed-capsule" id="speed-group" title="Visual spin only · audio stays 1.0×">
+          <button class="btn seg speed-btn active" data-preset="ambient" type="button">
+            <span class="speed-led"></span>6 RPM · AMBIENT
+          </button>
+          <button class="btn seg speed-btn" data-preset="gentle" type="button">12 RPM · GENTLE</button>
+          <button class="btn seg speed-btn" data-preset="realistic" type="button">33⅓ RPM · REAL</button>
+        </div>
+        <button class="btn" id="btn-shake" type="button" title="S">Shake</button>
+      </div>
+
+      <div class="dock-group" id="finish-group">
+        <button class="btn seg" data-finish="classic" type="button">Classic</button>
+        <button class="btn seg active" data-finish="liquid" type="button">Liquid</button>
+        <button class="btn seg" data-finish="holo_glitter" type="button">Holo</button>
+        <button class="btn seg" data-finish="pearl" type="button">Pearl</button>
+      </div>
+
+      <div class="dock-group" id="album-group"></div>
+
+      <div class="dock-group">
+        <select class="select" id="plinth-select" title="Plinth Skin">
+          <option value="naked">Naked Widget</option>
+          <option value="walnut">Walnut Plinth</option>
+          <option value="aluminum">Anodized Alu</option>
+          <option value="acrylic">Smoked Acrylic</option>
+        </select>
+        <select class="select" id="backdrop-select" title="Stage Backdrop">
+          <option value="studio">Studio Dark</option>
+          <option value="paper">Warm Paper</option>
+          <option value="alpha">Alpha Grid</option>
+        </select>
+        <select class="select" id="tier-select" title="Performance Tier">
+          <option value="high60">60fps Studio</option>
+          <option value="balanced30">30fps Balanced</option>
+          <option value="eco_css">Eco Compositor</option>
+        </select>
+      </div>
+
+      <div class="dock-group crackle-group">
+        <label class="label" for="crackle-range">Crackle</label>
+        <input id="crackle-range" type="range" min="0" max="1" step="0.02" value="0.38" />
+        <button class="btn seg" id="btn-hifi" type="button">Hi-Fi</button>
+        <label class="btn file-btn" title="Load local audio or cover image">
+          + File
+          <input id="file-input" type="file" accept="audio/*,image/*" multiple hidden />
+        </label>
+      </div>
+    </aside>
+
+    <div class="drop-overlay" id="drop-overlay">
+      <div class="drop-card">Drop audio (.flac / .mp3 / .wav) or cover art (.png / .jpg)</div>
+    </div>
+  </main>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

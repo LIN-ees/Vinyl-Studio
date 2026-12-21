@@ -1,0 +1,32 @@
+{
+  "timestamp": "2026-12-22T00:11:24",
+  "selftest": {
+    "selftest_ok": true,
+    "center": 1,
+    "edge_in": 1,
+    "edge_out": -1,
+    "corner": -1
+  },
+  "poll30hz": {
+    "mode": "poll30hz",
+    "elapsedSec": 12.01,
+    "pollWakeups": 255,
+    "wakeupsPerSec": 21.23,
+    "nchittestCalls": 0,
+    "cpuDeltaMs": 0.0,
+    "workingSetMb": 26.92,
+    "privateMb": 21.79
+  },
+  "nchittest": {
+    "mode": "nchittest",
+    "elapsedSec": 12.024,
+    "pollWakeups": 0,
+    "wakeupsPerSec": 0.0,
+    "nchittestCalls": 0,
+    "cpuDeltaMs": 0.0,
+    "workingSetMb": 26.88,
+    "privateMb": 21.77
+  },
+  "paused_webgl_draw_calls_from_bench2": 0,
+  "wakeup_reduction_pct": 100.0
+}
