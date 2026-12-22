@@ -37,9 +37,75 @@ declare global {
   }
 }
 
+const PREFS_KEY = 'vinyl-studio:prefs:v1';
+const VALID_FINISHES = new Set<VinylFinish>(['classic', 'liquid', 'holo_glitter', 'pearl']);
+const VALID_PLINTHS = new Set(['naked', 'walnut', 'aluminum', 'acrylic']);
+const VALID_BACKDROPS = new Set(['studio', 'paper']);
+const VALID_SPEEDS = new Set<VisualSpeedPreset>(['ambient', 'gentle', 'realistic']);
+
+interface StudioPrefs {
+  albumId: string;
+  finish: VinylFinish;
+  plinth: string;
+  backdrop: string;
+  speedPreset: VisualSpeedPreset;
+  volume: number;
+  crackle: number;
+  hifiBypass: boolean;
+}
+
+const DEFAULT_PREFS: StudioPrefs = {
+  albumId: DEMO_ALBUMS[3].id,
+  finish: DEMO_ALBUMS[3].defaultFinish,
+  plinth: 'naked',
+  backdrop: 'studio',
+  speedPreset: 'ambient',
+  volume: 0.85,
+  crackle: 0.38,
+  hifiBypass: false,
+};
+
 const isBench = new URLSearchParams(window.location.search).has('bench');
 if (isBench) {
   document.body.classList.add('bench-mode');
+}
+
+function loadPrefs(): StudioPrefs {
+  if (isBench) return { ...DEFAULT_PREFS };
+  try {
+    const raw = window.localStorage.getItem(PREFS_KEY);
+    if (!raw) return { ...DEFAULT_PREFS };
+    const parsed = JSON.parse(raw) as Partial<StudioPrefs>;
+    const albumOk = DEMO_ALBUMS.some((a) => a.id === parsed.albumId);
+    const vol = typeof parsed.volume === 'number' && Number.isFinite(parsed.volume)
+      ? Math.max(0, Math.min(1, parsed.volume))
+      : DEFAULT_PREFS.volume;
+    const crackle = typeof parsed.crackle === 'number' && Number.isFinite(parsed.crackle)
+      ? Math.max(0, Math.min(1, parsed.crackle))
+      : DEFAULT_PREFS.crackle;
+    return {
+      albumId: albumOk ? parsed.albumId! : DEFAULT_PREFS.albumId,
+      finish: parsed.finish && VALID_FINISHES.has(parsed.finish) ? parsed.finish : DEFAULT_PREFS.finish,
+      plinth: parsed.plinth && VALID_PLINTHS.has(parsed.plinth) ? parsed.plinth : DEFAULT_PREFS.plinth,
+      backdrop: parsed.backdrop && VALID_BACKDROPS.has(parsed.backdrop) ? parsed.backdrop : DEFAULT_PREFS.backdrop,
+      speedPreset: parsed.speedPreset && VALID_SPEEDS.has(parsed.speedPreset) ? parsed.speedPreset : DEFAULT_PREFS.speedPreset,
+      volume: vol,
+      crackle,
+      hifiBypass: typeof parsed.hifiBypass === 'boolean' ? parsed.hifiBypass : DEFAULT_PREFS.hifiBypass,
+    };
+  } catch {
+    return { ...DEFAULT_PREFS };
+  }
+}
+
+const prefs: StudioPrefs = loadPrefs();
+function savePrefs(): void {
+  if (isBench) return;
+  try {
+    window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore quota / privacy mode failures
+  }
 }
 
 const canvas = document.getElementById('vinyl-canvas') as HTMLCanvasElement;
@@ -53,7 +119,11 @@ function rgbCss(rgb: [number, number, number]): string {
 }
 
 const swatchStrip = document.getElementById('swatch-strip')!;
-function renderSwatches(palette: VinylPalette): void {
+function applyPaletteUi(palette: VinylPalette): void {
+  const root = document.documentElement.style;
+  root.setProperty('--ok-base', rgbCss(palette.baseTint));
+  root.setProperty('--ok-accent', rgbCss(palette.swirlAccent));
+  root.setProperty('--ok-rim', rgbCss(palette.rimHighlight));
   swatchStrip.innerHTML = '';
   for (const c of [palette.baseTint, palette.swirlAccent, palette.rimHighlight]) {
     const el = document.createElement('span');
@@ -69,35 +139,132 @@ function resizeCanvas(): void {
   turntable.renderer.resize(r.width, r.height, window.devicePixelRatio || 1);
 }
 
+// Track & album state
 const trackTitle = document.getElementById('track-title')!;
-const trackSub = document.getElementById('track-sub')!;
+const trackArtist = document.getElementById('track-artist')!;
+const catalogMeta = document.getElementById('catalog-meta')!;
 const albumGroup = document.getElementById('album-group')!;
-let activeAlbumId = DEMO_ALBUMS[0].id;
+let activeAlbumIndex = DEMO_ALBUMS.findIndex((a) => a.id === prefs.albumId);
+if (activeAlbumIndex < 0) activeAlbumIndex = 3;
 let customTrackLabel: string | null = null;
 
+// Controls & drawer elements
+const btnPrev = document.getElementById('btn-prev') as HTMLButtonElement;
+const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
+const btnNext = document.getElementById('btn-next') as HTMLButtonElement;
+const iconPlay = document.getElementById('icon-play')!;
+const iconPause = document.getElementById('icon-pause')!;
+const progressHit = document.getElementById('progress-hit')!;
+const progressFill = document.getElementById('progress-fill')!;
+const immersionControls = document.getElementById('immersion-controls')!;
+const powerLed = document.getElementById('power-led')!;
+
+const studioToggle = document.getElementById('studio-toggle') as HTMLButtonElement;
+const drawerClose = document.getElementById('drawer-close') as HTMLButtonElement;
+const devSection = document.querySelector('.dev-section') as HTMLElement;
+const devToggle = document.getElementById('dev-toggle') as HTMLButtonElement;
+
+const finishBtns = Array.from(document.querySelectorAll('#finish-group .seg-btn')) as HTMLButtonElement[];
+const btnShake = document.getElementById('btn-shake') as HTMLButtonElement;
+const plinthBtns = Array.from(document.querySelectorAll('#plinth-group .mat-card')) as HTMLButtonElement[];
+const backdropBtns = Array.from(document.querySelectorAll('#backdrop-group .mat-card')) as HTMLButtonElement[];
+const speedBtns = Array.from(document.querySelectorAll('#speed-group .speed-btn')) as HTMLButtonElement[];
+const volumeRange = document.getElementById('volume-range') as HTMLInputElement;
+const volumeVal = document.getElementById('volume-val')!;
+const crackleRange = document.getElementById('crackle-range') as HTMLInputElement;
+const crackleVal = document.getElementById('crackle-val')!;
+const toneBtns = Array.from(document.querySelectorAll('#tone-group .seg-btn')) as HTMLButtonElement[];
+const tierBtns = Array.from(document.querySelectorAll('#tier-group .seg-btn')) as HTMLButtonElement[];
+
+const telemetrySummary = document.getElementById('telemetry-summary')!;
+const fluidDot = document.getElementById('fluid-dot')!;
+const tRenderer = document.getElementById('t-renderer')!;
+const tGpu = document.getElementById('t-gpu')!;
+const tBake = document.getElementById('t-bake')!;
+const tDraws = document.getElementById('t-draws')!;
+const tFluid = document.getElementById('t-fluid')!;
+const tArm = document.getElementById('t-arm')!;
+const tFps = document.getElementById('t-fps')!;
+
+function syncFinishButtons(finish: VinylFinish): void {
+  for (const b of finishBtns) {
+    b.classList.toggle('active', b.dataset.finish === finish);
+  }
+  btnShake.classList.toggle('hidden', finish !== 'liquid');
+}
+
+function syncPlinthButtons(plinth: string): void {
+  for (const b of plinthBtns) {
+    b.classList.toggle('active', b.dataset.plinth === plinth);
+  }
+}
+
+function syncBackdropButtons(backdrop: string): void {
+  for (const b of backdropBtns) {
+    b.classList.toggle('active', b.dataset.backdrop === backdrop);
+  }
+}
+
+function syncSpeedButtons(preset: VisualSpeedPreset): void {
+  for (const b of speedBtns) {
+    b.classList.toggle('active', b.dataset.preset === preset);
+  }
+}
+
+function syncToneButtons(bypass: boolean): void {
+  for (const b of toneBtns) {
+    b.classList.toggle('active', (b.dataset.hifi === '1') === bypass);
+  }
+}
+
+function syncTierButtons(tier: PerfTier): void {
+  for (const b of tierBtns) {
+    b.classList.toggle('active', b.dataset.tier === tier);
+  }
+}
+
+function syncProgress(progress: number): void {
+  const pct = Math.max(0, Math.min(100, progress * 100));
+  progressFill.style.width = `${pct.toFixed(2)}%`;
+  progressHit.setAttribute('aria-valuenow', String(Math.round(pct)));
+}
+
 function selectAlbum(album: DemoAlbum, applyFinish = true, crossfade = true): void {
-  activeAlbumId = album.id;
+  const idx = DEMO_ALBUMS.findIndex((a) => a.id === album.id);
+  if (idx >= 0) activeAlbumIndex = idx;
+  prefs.albumId = album.id;
+
   const cover = renderAlbumCover(album, 512);
   turntable.renderer.setTrackBands(album.bands, false);
   const palette = turntable.applyCoverCanvas(cover, crossfade);
-  renderSwatches(palette);
+  applyPaletteUi(palette);
+
   if (applyFinish) {
+    prefs.finish = album.defaultFinish;
     turntable.setFinish(album.defaultFinish);
     syncFinishButtons(album.defaultFinish);
   }
+
   trackTitle.textContent = album.title;
-  trackSub.textContent = customTrackLabel
+  trackArtist.textContent = album.artist;
+  catalogMeta.textContent = customTrackLabel
     ? `${album.catalog} · ${customTrackLabel}`
-    : `${album.catalog} · ${album.artist} · Built-in Rhodes Loop`;
+    : `${album.catalog} · Built-in Rhodes Loop`;
 
   albumGroup.querySelectorAll('.album-chip').forEach((btn) => {
     btn.classList.toggle('active', (btn as HTMLElement).dataset.id === album.id);
   });
+  savePrefs();
 }
 
-// Populate curated album chips
+function stepAlbum(delta: number): void {
+  const next = (activeAlbumIndex + delta + DEMO_ALBUMS.length) % DEMO_ALBUMS.length;
+  selectAlbum(DEMO_ALBUMS[next], true, true);
+}
+
+// Populate circular vinyl album thumbnails
 for (const album of DEMO_ALBUMS) {
-  const thumb = renderAlbumCover(album, 64);
+  const thumb = renderAlbumCover(album, 96);
   const btn = document.createElement('button');
   btn.type = 'button';
   btn.className = 'album-chip';
@@ -105,85 +272,155 @@ for (const album of DEMO_ALBUMS) {
   btn.title = `${album.title} — ${album.artist}`;
   const img = document.createElement('img');
   img.src = thumb.toDataURL('image/png');
-  img.style.width = '100%';
-  img.style.height = '100%';
-  img.style.display = 'block';
+  img.alt = album.title;
   btn.appendChild(img);
   btn.addEventListener('click', () => selectAlbum(album, true, true));
   albumGroup.appendChild(btn);
 }
 
-// Finish controls
-const finishBtns = Array.from(document.querySelectorAll('#finish-group .btn')) as HTMLButtonElement[];
-function syncFinishButtons(finish: VinylFinish): void {
-  for (const b of finishBtns) {
-    b.classList.toggle('active', b.dataset.finish === finish);
+// Drawer & DEV accordion
+function setDrawerOpen(open: boolean): void {
+  document.body.classList.toggle('drawer-open', open);
+  studioToggle.setAttribute('aria-expanded', String(open));
+  resetIdleFadeTimer();
+}
+
+function setDevOpen(open: boolean): void {
+  devSection.classList.toggle('open', open);
+  devToggle.setAttribute('aria-expanded', String(open));
+}
+
+studioToggle.addEventListener('click', () => setDrawerOpen(!document.body.classList.contains('drawer-open')));
+drawerClose.addEventListener('click', () => setDrawerOpen(false));
+devToggle.addEventListener('click', () => setDevOpen(!devSection.classList.contains('open')));
+
+// Controls auto-fade after 3s idle during playback (drawer closed)
+let fadeTimer: number | null = null;
+let playingNow = false;
+function resetIdleFadeTimer(): void {
+  immersionControls.classList.remove('controls-faded');
+  if (fadeTimer !== null) {
+    window.clearTimeout(fadeTimer);
+    fadeTimer = null;
+  }
+  if (playingNow && !document.body.classList.contains('drawer-open')) {
+    fadeTimer = window.setTimeout(() => {
+      immersionControls.classList.add('controls-faded');
+    }, 3000);
   }
 }
+
+window.addEventListener('pointermove', resetIdleFadeTimer, { passive: true });
+window.addEventListener('pointerdown', resetIdleFadeTimer, { passive: true });
+
+// Transport & scrubbable dotless progress line
+btnPrev.addEventListener('click', () => stepAlbum(-1));
+btnPlay.addEventListener('click', () => void turntable.togglePlay());
+btnNext.addEventListener('click', () => stepAlbum(1));
+
+let seeking = false;
+function seekFromEvent(e: PointerEvent): void {
+  const rect = progressHit.getBoundingClientRect();
+  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+  turntable.seek(ratio);
+  syncProgress(ratio);
+}
+progressHit.addEventListener('pointerdown', (e) => {
+  seeking = true;
+  progressHit.setPointerCapture(e.pointerId);
+  seekFromEvent(e);
+});
+progressHit.addEventListener('pointermove', (e) => {
+  if (seeking) seekFromEvent(e);
+});
+progressHit.addEventListener('pointerup', () => {
+  seeking = false;
+});
+progressHit.addEventListener('pointercancel', () => {
+  seeking = false;
+});
+
+// Finish & Liquid Shake
 for (const b of finishBtns) {
   b.addEventListener('click', () => {
     const f = b.dataset.finish as VinylFinish;
+    prefs.finish = f;
     turntable.setFinish(f);
     syncFinishButtons(f);
-  });
-}
-
-// Transport controls & Dieter Rams 3-tier visual speed capsule (audio stays 1.0x!)
-const btnPlay = document.getElementById('btn-play') as HTMLButtonElement;
-const speedBtns = Array.from(document.querySelectorAll('#speed-group .speed-btn')) as HTMLButtonElement[];
-const btnShake = document.getElementById('btn-shake') as HTMLButtonElement;
-const powerLed = document.getElementById('power-led')!;
-const crackleRange = document.getElementById('crackle-range') as HTMLInputElement;
-const btnHifi = document.getElementById('btn-hifi') as HTMLButtonElement;
-
-function syncSpeedButtons(preset: VisualSpeedPreset): void {
-  for (const b of speedBtns) {
-    const active = b.dataset.preset === preset;
-    b.classList.toggle('active', active);
-    let led = b.querySelector('.speed-led') as HTMLElement | null;
-    if (active && !led) {
-      led = document.createElement('span');
-      led.className = 'speed-led';
-      b.prepend(led);
-    }
-  }
-}
-
-btnPlay.addEventListener('click', () => void turntable.togglePlay());
-for (const b of speedBtns) {
-  b.addEventListener('click', () => {
-    const p = b.dataset.preset as VisualSpeedPreset;
-    turntable.setSpeedPreset(p);
-    syncSpeedButtons(p);
+    savePrefs();
   });
 }
 btnShake.addEventListener('click', () => turntable.shake());
 
-let hifiBypass = false;
+// Stage plinth & backdrop cards
+function applyPlinth(plinth: string): void {
+  prefs.plinth = plinth;
+  document.body.dataset.plinth = plinth;
+  turntable.setHasPlinth(plinth !== 'naked');
+  syncPlinthButtons(plinth);
+  savePrefs();
+}
+function applyBackdrop(backdrop: string): void {
+  prefs.backdrop = backdrop;
+  document.body.dataset.backdrop = backdrop;
+  syncBackdropButtons(backdrop);
+  savePrefs();
+}
+for (const b of plinthBtns) {
+  b.addEventListener('click', () => applyPlinth(b.dataset.plinth || 'naked'));
+}
+for (const b of backdropBtns) {
+  b.addEventListener('click', () => applyBackdrop(b.dataset.backdrop || 'studio'));
+}
+
+// Motion 3-tier speed selector
+for (const b of speedBtns) {
+  b.addEventListener('click', () => {
+    const p = b.dataset.preset as VisualSpeedPreset;
+    prefs.speedPreset = p;
+    turntable.setSpeedPreset(p);
+    syncSpeedButtons(p);
+    savePrefs();
+  });
+}
+
+// Sound volume, crackle & Warm | Hi-Fi toggle
+function setSliderFill(el: HTMLInputElement, value: number): void {
+  el.style.setProperty('--fill', `${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%`);
+}
+volumeRange.addEventListener('input', () => {
+  const v = parseFloat(volumeRange.value);
+  prefs.volume = v;
+  volumeVal.textContent = `${Math.round(v * 100)}%`;
+  setSliderFill(volumeRange, v);
+  turntable.setVolume(v);
+  savePrefs();
+});
 crackleRange.addEventListener('input', () => {
-  turntable.setCrackle(parseFloat(crackleRange.value), hifiBypass);
+  const c = parseFloat(crackleRange.value);
+  prefs.crackle = c;
+  crackleVal.textContent = `${Math.round(c * 100)}%`;
+  setSliderFill(crackleRange, c);
+  turntable.setCrackle(c, prefs.hifiBypass);
+  savePrefs();
 });
-btnHifi.addEventListener('click', () => {
-  hifiBypass = !hifiBypass;
-  btnHifi.classList.toggle('active', hifiBypass);
-  turntable.setCrackle(parseFloat(crackleRange.value), hifiBypass);
-});
+for (const b of toneBtns) {
+  b.addEventListener('click', () => {
+    prefs.hifiBypass = b.dataset.hifi === '1';
+    syncToneButtons(prefs.hifiBypass);
+    turntable.setCrackle(prefs.crackle, prefs.hifiBypass);
+    savePrefs();
+  });
+}
 
-// Skins, backdrop & performance tier
-const plinthSelect = document.getElementById('plinth-select') as HTMLSelectElement;
-const backdropSelect = document.getElementById('backdrop-select') as HTMLSelectElement;
-const tierSelect = document.getElementById('tier-select') as HTMLSelectElement;
-
-plinthSelect.addEventListener('change', () => {
-  document.body.dataset.plinth = plinthSelect.value;
-  turntable.setHasPlinth(plinthSelect.value !== 'naked');
-});
-backdropSelect.addEventListener('change', () => {
-  document.body.dataset.backdrop = backdropSelect.value;
-});
-tierSelect.addEventListener('change', () => {
-  turntable.setPerfTier(tierSelect.value as PerfTier);
-});
+// DEV performance tier
+for (const b of tierBtns) {
+  b.addEventListener('click', () => {
+    const tier = b.dataset.tier as PerfTier;
+    turntable.setPerfTier(tier);
+    syncTierButtons(tier);
+  });
+}
 
 turntable.onEcoSnapshot = (dataUrl, spinning, periodSec) => {
   ecoImg.style.setProperty('--eco-period', `${periodSec}s`);
@@ -198,26 +435,21 @@ turntable.onEcoSnapshot = (dataUrl, spinning, periodSec) => {
   }
 };
 
-// Live telemetry pill & drawer
-const telemetryToggle = document.getElementById('telemetry-toggle')!;
-const telemetryDrawer = document.getElementById('telemetry-drawer')!;
-const telemetrySummary = document.getElementById('telemetry-summary')!;
-const fluidDot = document.getElementById('fluid-dot')!;
-telemetryToggle.addEventListener('click', () => telemetryDrawer.classList.toggle('hidden'));
-
-const tRenderer = document.getElementById('t-renderer')!;
-const tGpu = document.getElementById('t-gpu')!;
-const tBake = document.getElementById('t-bake')!;
-const tDraws = document.getElementById('t-draws')!;
-const tFluid = document.getElementById('t-fluid')!;
-const tArm = document.getElementById('t-arm')!;
-const tFps = document.getElementById('t-fps')!;
-
+// State & honest telemetry listener
 turntable.onStateChange = (snap) => {
-  btnPlay.textContent = snap.isPlaying ? '⏸ Pause' : '▶ Play';
+  if (playingNow !== snap.isPlaying) {
+    playingNow = snap.isPlaying;
+    resetIdleFadeTimer();
+  }
+  document.body.classList.toggle('is-playing', snap.isPlaying);
+  iconPlay.classList.toggle('hidden', snap.isPlaying);
+  iconPause.classList.toggle('hidden', !snap.isPlaying);
   powerLed.classList.toggle('on', snap.isPlaying);
   syncSpeedButtons(snap.speedPreset);
   syncFinishButtons(snap.finish);
+  syncTierButtons(snap.perfTier);
+  if (!seeking) syncProgress(snap.progress);
+
   if (snap.perfTier === 'eco_css') {
     ecoImg.classList.toggle('spinning', snap.isPlaying);
   }
@@ -265,12 +497,12 @@ async function handleFiles(files: FileList | null): Promise<void> {
       off.getContext('2d')!.drawImage(bmp, 0, 0, 512, 512);
       bmp.close();
       const palette = turntable.applyCoverCanvas(off, true);
-      renderSwatches(palette);
+      applyPaletteUi(palette);
       trackTitle.textContent = file.name.replace(/\.[^.]+$/, '');
     } else if (file.type.startsWith('audio/')) {
       const info = await turntable.audio.loadAudioFile(file);
       customTrackLabel = `${info.name} (${info.durationSec.toFixed(0)}s)`;
-      trackSub.textContent = customTrackLabel;
+      catalogMeta.textContent = customTrackLabel;
       if (!turntable.motor.isPowered) {
         void turntable.togglePlay();
       }
@@ -302,19 +534,51 @@ window.addEventListener('drop', (e) => {
 
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
-  if (isBench || e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+  if (isBench || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+    return;
+  }
+  resetIdleFadeTimer();
+  const key = e.key.toLowerCase();
   if (e.code === 'Space') {
     e.preventDefault();
     void turntable.togglePlay();
+  } else if (e.key === 'ArrowLeft') {
+    e.preventDefault();
+    stepAlbum(-1);
+  } else if (e.key === 'ArrowRight') {
+    e.preventDefault();
+    stepAlbum(1);
+  } else if (key === 'i') {
+    setDrawerOpen(!document.body.classList.contains('drawer-open'));
+  } else if (e.key === 'F3') {
+    e.preventDefault();
+    if (!document.body.classList.contains('drawer-open')) {
+      setDrawerOpen(true);
+      setDevOpen(true);
+    } else {
+      setDevOpen(!devSection.classList.contains('open'));
+    }
   } else if (e.key === '1') {
+    prefs.finish = 'classic';
     turntable.setFinish('classic');
+    syncFinishButtons('classic');
+    savePrefs();
   } else if (e.key === '2') {
+    prefs.finish = 'liquid';
     turntable.setFinish('liquid');
+    syncFinishButtons('liquid');
+    savePrefs();
   } else if (e.key === '3') {
+    prefs.finish = 'holo_glitter';
     turntable.setFinish('holo_glitter');
+    syncFinishButtons('holo_glitter');
+    savePrefs();
   } else if (e.key === '4') {
+    prefs.finish = 'pearl';
     turntable.setFinish('pearl');
-  } else if (e.key.toLowerCase() === 's') {
+    syncFinishButtons('pearl');
+    savePrefs();
+  } else if (key === 's' && turntable.renderer.finish === 'liquid') {
     turntable.shake();
   }
 });
@@ -337,8 +601,32 @@ function loadBenchAlbum(albumId: string): void {
 if (!isBench) {
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
-  turntable.setHasPlinth(plinthSelect.value !== 'naked');
-  selectAlbum(DEMO_ALBUMS[3], true, false); // Start on PRISM VS-004 showcase
+
+  volumeRange.value = String(prefs.volume);
+  volumeVal.textContent = `${Math.round(prefs.volume * 100)}%`;
+  setSliderFill(volumeRange, prefs.volume);
+  turntable.setVolume(prefs.volume);
+
+  crackleRange.value = String(prefs.crackle);
+  crackleVal.textContent = `${Math.round(prefs.crackle * 100)}%`;
+  setSliderFill(crackleRange, prefs.crackle);
+  turntable.setCrackle(prefs.crackle, prefs.hifiBypass);
+  syncToneButtons(prefs.hifiBypass);
+
+  document.body.dataset.backdrop = prefs.backdrop;
+  syncBackdropButtons(prefs.backdrop);
+
+  document.body.dataset.plinth = prefs.plinth;
+  syncPlinthButtons(prefs.plinth);
+  turntable.setHasPlinth(prefs.plinth !== 'naked');
+
+  turntable.setSpeedPreset(prefs.speedPreset);
+  syncSpeedButtons(prefs.speedPreset);
+
+  const initialAlbum = DEMO_ALBUMS[activeAlbumIndex] ?? DEMO_ALBUMS[3];
+  selectAlbum(initialAlbum, false, false);
+  turntable.setFinish(prefs.finish);
+  syncFinishButtons(prefs.finish);
 } else {
   turntable.setFrozenForBench(true);
   loadBenchAlbum(DEMO_ALBUMS[0].id);
@@ -346,10 +634,7 @@ if (!isBench) {
   turntable.renderer.initFluid(24);
 }
 
-// Keep unused-var check satisfied for activeAlbumId
-void activeAlbumId;
-
-// Expose production renderer strictly for automated Cut 1 empirical hardware verification
+// Expose production renderer strictly for automated Cut 1 / Cut 1.6 empirical hardware verification
 function quantile(sorted: number[], q: number): number {
   if (sorted.length === 0) return 0;
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * q)));
@@ -425,13 +710,11 @@ window.__VINYL_BENCH__ = {
       lastDraws = r.renderFrame(performance.now());
       submitted++;
     }
-    // Drain in-flight timer queries
     for (let i = 0; i < 12; i++) {
       await new Promise<void>((res) => requestAnimationFrame(() => res()));
       r.pollQueries();
     }
 
-    // Render one deterministic hero pose and capture synchronously (preserveDrawingBuffer: false)
     r.uniforms.theta = opts.theta ?? 0.42;
     r.uniforms.omega = opts.idle ? 0 : (opts.visualOmega ?? 0.6283185);
     r.uniforms.armAngle = angleForProgress(opts.armProgress ?? 0.34);

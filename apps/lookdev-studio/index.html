@@ -3,29 +3,20 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Vinyl Studio — Look-Dev Workbench</title>
+  <title>Vinyl Studio</title>
   <link rel="icon" href="data:," />
   <link rel="stylesheet" href="/src/style.css" />
 </head>
 <body data-backdrop="studio" data-plinth="naked">
+  <div class="ambient-bg" id="ambient-bg" aria-hidden="true">
+    <div class="ambient-glow"></div>
+    <div class="ambient-grain"></div>
+  </div>
+
   <main class="stage" id="stage">
-    <header class="topbar" id="topbar">
-      <div class="brand">
-        <span class="brand-mark"></span>
-        <span class="brand-name">Vinyl Studio</span>
-        <span class="brand-tag">Cut 1.5b · PRISM Spec</span>
-      </div>
+    <div class="corner-brand" aria-hidden="true">Vinyl Studio</div>
 
-      <div class="topbar-right">
-        <div class="swatch-strip" id="swatch-strip" title="Extracted OKLab Palette"></div>
-        <button class="pill telemetry-pill" id="telemetry-toggle" type="button">
-          <span class="dot" id="fluid-dot"></span>
-          <span id="telemetry-summary">GPU — µs · — draws</span>
-        </button>
-      </div>
-    </header>
-
-    <section class="turntable-wrap" id="turntable-wrap">
+    <section class="hero-stage" id="hero-stage">
       <div class="plinth" id="plinth">
         <div class="plinth-screw tl"></div>
         <div class="plinth-screw tr"></div>
@@ -39,75 +30,196 @@
       </div>
 
       <div class="track-meta" id="track-meta">
-        <div class="track-title" id="track-title">Midnight Velvet</div>
-        <div class="track-sub" id="track-sub">A1 · Built-in Rhodes Loop · Drop audio or cover art</div>
+        <h1 class="track-title" id="track-title">PRISM</h1>
+        <p class="track-artist" id="track-artist">Glassworks</p>
       </div>
-    </section>
 
-    <section class="telemetry-drawer hidden" id="telemetry-drawer">
-      <div class="kv"><span>Renderer</span><strong id="t-renderer">—</strong></div>
-      <div class="kv"><span>Frame GPU</span><strong id="t-gpu">—</strong></div>
-      <div class="kv"><span>Bake 4×SSAA</span><strong id="t-bake">—</strong></div>
-      <div class="kv"><span>Draws / Frame</span><strong id="t-draws">—</strong></div>
-      <div class="kv"><span>Fluid FBO</span><strong id="t-fluid">—</strong></div>
-      <div class="kv"><span>Arm State</span><strong id="t-arm">—</strong></div>
-      <div class="kv"><span>Loop FPS</span><strong id="t-fps">—</strong></div>
-    </section>
-
-    <aside class="dock" id="dock">
-      <div class="dock-group">
-        <button class="btn primary" id="btn-play" type="button" title="Space">▶ Play</button>
-        <div class="speed-capsule" id="speed-group" title="Visual spin only · audio stays 1.0×">
-          <button class="btn seg speed-btn active" data-preset="ambient" type="button">
-            <span class="speed-led"></span>6 RPM · AMBIENT
+      <div class="immersion-controls" id="immersion-controls">
+        <div class="transport-naked">
+          <button class="icon-btn side" id="btn-prev" type="button" title="Previous (←)" aria-label="Previous record">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+              <rect x="4.6" y="5.8" width="2.2" height="12.4" rx="1.1"></rect>
+              <path d="M17.6 6.8L9.2 12l8.4 5.2V6.8Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+            </svg>
           </button>
-          <button class="btn seg speed-btn" data-preset="gentle" type="button">12 RPM · GENTLE</button>
-          <button class="btn seg speed-btn" data-preset="realistic" type="button">33⅓ RPM · REAL</button>
+
+          <button class="icon-btn main" id="btn-play" type="button" title="Play / Pause (Space)" aria-label="Play or pause">
+            <svg id="icon-play" viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
+              <path d="M8.1 6.1L17.9 12L8.1 17.9V6.1Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"></path>
+            </svg>
+            <svg id="icon-pause" class="hidden" viewBox="0 0 24 24" width="28" height="28" fill="currentColor" aria-hidden="true">
+              <rect x="6.2" y="4.8" width="4" height="14.4" rx="1.5"></rect>
+              <rect x="13.8" y="4.8" width="4" height="14.4" rx="1.5"></rect>
+            </svg>
+          </button>
+
+          <button class="icon-btn side" id="btn-next" type="button" title="Next (→)" aria-label="Next record">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
+              <rect x="17.2" y="5.8" width="2.2" height="12.4" rx="1.1"></rect>
+              <path d="M6.4 6.8L14.8 12l-8.4 5.2V6.8Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"></path>
+            </svg>
+          </button>
         </div>
-        <button class="btn" id="btn-shake" type="button" title="S">Shake</button>
+
+        <div class="progress-hit" id="progress-hit" role="slider" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+          <div class="progress-rail">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <button class="studio-fab" id="studio-toggle" type="button" title="Studio Controls (I)" aria-label="Toggle Studio drawer" aria-expanded="false">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <line x1="4" y1="7" x2="20" y2="7"></line>
+        <line x1="4" y1="12" x2="20" y2="12"></line>
+        <line x1="4" y1="17" x2="20" y2="17"></line>
+        <circle cx="9" cy="7" r="2.1" fill="var(--fab-dot-bg)" stroke="currentColor"></circle>
+        <circle cx="15" cy="12" r="2.1" fill="var(--fab-dot-bg)" stroke="currentColor"></circle>
+        <circle cx="10" cy="17" r="2.1" fill="var(--fab-dot-bg)" stroke="currentColor"></circle>
+      </svg>
+    </button>
+
+    <aside class="studio-drawer" id="studio-drawer" aria-label="Studio settings">
+      <div class="drawer-head">
+        <span class="drawer-title">STUDIO</span>
+        <button class="drawer-close" id="drawer-close" type="button" aria-label="Close Studio drawer" title="Close (I)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+          </svg>
+        </button>
       </div>
 
-      <div class="dock-group" id="finish-group">
-        <button class="btn seg" data-finish="classic" type="button">Classic</button>
-        <button class="btn seg active" data-finish="liquid" type="button">Liquid</button>
-        <button class="btn seg" data-finish="holo_glitter" type="button">Holo</button>
-        <button class="btn seg" data-finish="pearl" type="button">Pearl</button>
-      </div>
+      <section class="drawer-section">
+        <div class="section-label">DISC</div>
+        <div class="album-row" id="album-group"></div>
+        <div class="disc-meta-row">
+          <div class="swatch-strip" id="swatch-strip" title="Extracted OKLab Palette"></div>
+          <span class="catalog-meta" id="catalog-meta">VS-004 · Built-in Rhodes Loop</span>
+        </div>
+        <div class="seg-grid cols-4" id="finish-group">
+          <button class="seg-btn" data-finish="classic" type="button">Classic</button>
+          <button class="seg-btn" data-finish="liquid" type="button">Liquid</button>
+          <button class="seg-btn active" data-finish="holo_glitter" type="button">Holo</button>
+          <button class="seg-btn" data-finish="pearl" type="button">Pearl</button>
+        </div>
+        <div class="disc-actions">
+          <button class="action-btn shake-btn hidden" id="btn-shake" type="button" title="Shake liquid vinyl (S)">Shake</button>
+          <label class="action-btn file-btn" title="Import local audio or album cover">
+            + Import Audio
+            <input id="file-input" type="file" accept="audio/*,image/*" multiple hidden />
+          </label>
+        </div>
+      </section>
 
-      <div class="dock-group" id="album-group"></div>
+      <section class="drawer-section">
+        <div class="section-label">STAGE</div>
+        <div class="card-grid cols-4" id="plinth-group">
+          <button class="mat-card" data-plinth="aluminum" type="button">
+            <span class="mat-swatch sw-alu"></span>
+            <span>Alu</span>
+          </button>
+          <button class="mat-card" data-plinth="walnut" type="button">
+            <span class="mat-swatch sw-walnut"></span>
+            <span>Walnut</span>
+          </button>
+          <button class="mat-card" data-plinth="acrylic" type="button">
+            <span class="mat-swatch sw-acrylic"></span>
+            <span>Acrylic</span>
+          </button>
+          <button class="mat-card active" data-plinth="naked" type="button">
+            <span class="mat-swatch sw-none"></span>
+            <span>None</span>
+          </button>
+        </div>
+        <div class="card-grid cols-2" id="backdrop-group">
+          <button class="mat-card row-card active" data-backdrop="studio" type="button">
+            <span class="mat-swatch sw-dark"></span>
+            <span>Dark</span>
+          </button>
+          <button class="mat-card row-card" data-backdrop="paper" type="button">
+            <span class="mat-swatch sw-paper"></span>
+            <span>Paper</span>
+          </button>
+        </div>
+      </section>
 
-      <div class="dock-group">
-        <select class="select" id="plinth-select" title="Plinth Skin">
-          <option value="naked">Naked Widget</option>
-          <option value="walnut">Walnut Plinth</option>
-          <option value="aluminum">Anodized Alu</option>
-          <option value="acrylic">Smoked Acrylic</option>
-        </select>
-        <select class="select" id="backdrop-select" title="Stage Backdrop">
-          <option value="studio">Studio Dark</option>
-          <option value="paper">Warm Paper</option>
-          <option value="alpha">Alpha Grid</option>
-        </select>
-        <select class="select" id="tier-select" title="Performance Tier">
-          <option value="high60">60fps Studio</option>
-          <option value="balanced30">30fps Balanced</option>
-          <option value="eco_css">Eco Compositor</option>
-        </select>
-      </div>
+      <section class="drawer-section">
+        <div class="section-head">
+          <span class="section-label">MOTION</span>
+          <span class="section-hint">Visual only · 1.0× audio</span>
+        </div>
+        <div class="speed-capsule" id="speed-group">
+          <button class="speed-btn active" data-preset="ambient" type="button">
+            <span class="speed-main"><span class="speed-led"></span>6 RPM</span>
+            <span class="speed-sub">AMBIENT</span>
+          </button>
+          <button class="speed-btn" data-preset="gentle" type="button">
+            <span class="speed-main"><span class="speed-led"></span>12 RPM</span>
+            <span class="speed-sub">GENTLE</span>
+          </button>
+          <button class="speed-btn" data-preset="realistic" type="button">
+            <span class="speed-main"><span class="speed-led"></span>33⅓ RPM</span>
+            <span class="speed-sub">REAL</span>
+          </button>
+        </div>
+      </section>
 
-      <div class="dock-group crackle-group">
-        <label class="label" for="crackle-range">Crackle</label>
-        <input id="crackle-range" type="range" min="0" max="1" step="0.02" value="0.38" />
-        <button class="btn seg" id="btn-hifi" type="button">Hi-Fi</button>
-        <label class="btn file-btn" title="Load local audio or cover image">
-          + File
-          <input id="file-input" type="file" accept="audio/*,image/*" multiple hidden />
-        </label>
-      </div>
+      <section class="drawer-section">
+        <div class="section-label">SOUND</div>
+        <div class="slider-row">
+          <div class="slider-meta">
+            <label for="volume-range">Volume</label>
+            <span id="volume-val">85%</span>
+          </div>
+          <input class="studio-range" id="volume-range" type="range" min="0" max="1" step="0.01" value="0.85" />
+        </div>
+        <div class="slider-row">
+          <div class="slider-meta">
+            <label for="crackle-range">Crackle</label>
+            <span id="crackle-val">38%</span>
+          </div>
+          <input class="studio-range" id="crackle-range" type="range" min="0" max="1" step="0.02" value="0.38" />
+        </div>
+        <div class="seg-grid cols-2" id="tone-group">
+          <button class="seg-btn active" data-hifi="0" type="button">Warm</button>
+          <button class="seg-btn" data-hifi="1" type="button">Hi-Fi</button>
+        </div>
+      </section>
+
+      <section class="drawer-section dev-section">
+        <button class="dev-toggle" id="dev-toggle" type="button" aria-expanded="false" title="Toggle dev telemetry (F3)">
+          <span class="dev-toggle-left">
+            <span class="dev-chev">›</span>
+            <span class="section-label">DEV</span>
+          </span>
+          <span class="dev-pill">
+            <span class="dot sleep" id="fluid-dot"></span>
+            <span id="telemetry-summary">IDLE · 0 µs · 0 draws</span>
+          </span>
+        </button>
+        <div class="dev-body" id="dev-body">
+          <div class="seg-grid cols-3" id="tier-group">
+            <button class="seg-btn active" data-tier="high60" type="button">60fps</button>
+            <button class="seg-btn" data-tier="balanced30" type="button">30fps</button>
+            <button class="seg-btn" data-tier="eco_css" type="button">Eco</button>
+          </div>
+          <div class="kv-list">
+            <div class="kv"><span>Renderer</span><strong id="t-renderer">—</strong></div>
+            <div class="kv"><span>Frame GPU</span><strong id="t-gpu">—</strong></div>
+            <div class="kv"><span>Bake 4×SSAA</span><strong id="t-bake">—</strong></div>
+            <div class="kv"><span>Draws / Frame</span><strong id="t-draws">—</strong></div>
+            <div class="kv"><span>Fluid FBO</span><strong id="t-fluid">—</strong></div>
+            <div class="kv"><span>Arm State</span><strong id="t-arm">—</strong></div>
+            <div class="kv"><span>Loop FPS</span><strong id="t-fps">—</strong></div>
+          </div>
+        </div>
+      </section>
     </aside>
 
     <div class="drop-overlay" id="drop-overlay">
-      <div class="drop-card">Drop audio (.flac / .mp3 / .wav) or cover art (.png / .jpg)</div>
+      <div class="drop-card">Drop audio to spin · or album cover</div>
     </div>
   </main>
 

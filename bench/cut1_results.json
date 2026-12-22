@@ -1,5 +1,5 @@
 {
-  "timestamp": "2026-12-22T02:09:13",
+  "timestamp": "2026-12-22T23:18:17",
   "gpu_info": {
     "vendor": "Google Inc. (Intel)",
     "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
@@ -11,10 +11,10 @@
       "size": 512,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 262.42,
-      "gpuUsP50": 256.14,
-      "gpuUsP95": 292.92,
-      "gpuUsP99": 301.41,
+      "gpuUsMean": 262.64,
+      "gpuUsP50": 244.22,
+      "gpuUsP95": 326.46,
+      "gpuUsP99": 505.73,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -28,16 +28,16 @@
       "size": 512,
       "fluidActive": true,
       "drawCallsPerFrame": 4,
-      "gpuUsMean": 419.62,
-      "gpuUsP50": 418.64,
-      "gpuUsP95": 471.2,
-      "gpuUsP99": 474.89,
+      "gpuUsMean": 379.08,
+      "gpuUsP50": 334.95,
+      "gpuUsP95": 427.03,
+      "gpuUsP99": 1736.61,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
       "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
       "hasTimerQuery": true,
-      "bakeMs": 0.1,
+      "bakeMs": 0,
       "label": "512_liquid_active"
     },
     {
@@ -45,10 +45,10 @@
       "size": 512,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 436.9,
-      "gpuUsP50": 457.39,
-      "gpuUsP95": 503.02,
-      "gpuUsP99": 516.14,
+      "gpuUsMean": 328.6,
+      "gpuUsP50": 304.63,
+      "gpuUsP95": 384.69,
+      "gpuUsP99": 412.5,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -62,10 +62,10 @@
       "size": 512,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 556.71,
-      "gpuUsP50": 559.43,
-      "gpuUsP95": 606.41,
-      "gpuUsP99": 608.96,
+      "gpuUsMean": 439.19,
+      "gpuUsP50": 393.59,
+      "gpuUsP95": 485.47,
+      "gpuUsP99": 551.67,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -79,10 +79,10 @@
       "size": 512,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 403.07,
-      "gpuUsP50": 409.63,
-      "gpuUsP95": 471.88,
-      "gpuUsP99": 475.83,
+      "gpuUsMean": 275.43,
+      "gpuUsP50": 259.53,
+      "gpuUsP95": 342.86,
+      "gpuUsP99": 360.83,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -130,10 +130,10 @@
       "size": 1024,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 943.91,
-      "gpuUsP50": 880.1,
-      "gpuUsP95": 934.11,
-      "gpuUsP99": 3217.19,
+      "gpuUsMean": 1223.52,
+      "gpuUsP50": 900.52,
+      "gpuUsP95": 1956.67,
+      "gpuUsP99": 10487.24,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -147,10 +147,10 @@
       "size": 1024,
       "fluidActive": true,
       "drawCallsPerFrame": 4,
-      "gpuUsMean": 1172.58,
-      "gpuUsP50": 1168.96,
-      "gpuUsP95": 1210.88,
-      "gpuUsP99": 1245.88,
+      "gpuUsMean": 1235.24,
+      "gpuUsP50": 1163.59,
+      "gpuUsP95": 1346.98,
+      "gpuUsP99": 2004.06,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -164,16 +164,16 @@
       "size": 1024,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 1080.73,
-      "gpuUsP50": 1078.54,
-      "gpuUsP95": 1108.38,
-      "gpuUsP99": 1126.14,
+      "gpuUsMean": 1137.03,
+      "gpuUsP50": 1077.86,
+      "gpuUsP95": 1175.78,
+      "gpuUsP99": 3346.98,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
       "renderer": "ANGLE (Intel, Intel(R) UHD Graphics (0x0000A788) Direct3D11 vs_5_0 ps_5_0, D3D11)",
       "hasTimerQuery": true,
-      "bakeMs": 0.1,
+      "bakeMs": 0,
       "label": "1024_liquid_settled"
     },
     {
@@ -181,10 +181,10 @@
       "size": 1024,
       "fluidActive": false,
       "drawCallsPerFrame": 3,
-      "gpuUsMean": 1403.89,
-      "gpuUsP50": 1392.24,
-      "gpuUsP95": 1484.17,
-      "gpuUsP99": 1574.11,
+      "gpuUsMean": 1474.81,
+      "gpuUsP50": 1393.7,
+      "gpuUsP95": 1843.85,
+      "gpuUsP99": 3637.66,
       "validQueries": 300,
       "disjointCount": 0,
       "vendor": "Google Inc. (Intel)",
@@ -269,9 +269,9 @@
       ],
       "corners_ok": true,
       "disc_sample_rgb": [
-        108,
-        87,
-        83
+        104,
+        83,
+        79
       ],
       "non_blank_ok": true,
       "tonearm_main_luma": 244.9,
@@ -279,11 +279,11 @@
       "tonearm_fore_luma": 244.9,
       "tonearm_head_luma": 115.7,
       "tonearm_connected": true,
-      "polar_seam_jump": 3.67,
-      "polar_neighbor_avg": 2.83,
+      "polar_seam_jump": 4.0,
+      "polar_neighbor_avg": 2.58,
       "seam_free": true,
       "breathing_gap_px_512": 15.1,
-      "bowtie_waffle_energy": 0.7672
+      "bowtie_waffle_energy": 0.7648
     },
     "cut1_holo_glitter.png": {
       "corners": [
@@ -385,7 +385,7 @@
     "glitter_dynamic_ok": true
   },
   "idle_hud_proof": {
-    "settle_sec": 5.89,
+    "settle_sec": 0.02,
     "hud_t0": "IDLE · 0 µs · 0 draws",
     "hud_t1": "IDLE · 0 µs · 0 draws",
     "raf_calls_in_2s": 0,
@@ -393,6 +393,19 @@
     "pixel_max_diff": 0,
     "canvas_identical": true,
     "idle_ok": true
+  },
+  "cut16_ui_proofs": {
+    "title_init": "PRISM",
+    "title_next": "VELVET",
+    "title_back": "PRISM",
+    "drawer_open_ok": true,
+    "arrows_ok": true,
+    "shake_visible_liquid": true,
+    "shake_hidden_classic": true,
+    "dev_open_ok": true,
+    "progress_zero_ok": true,
+    "persisted_ok": true,
+    "ui_all_ok": true
   },
   "moire_before": {
     "cut1_classic.png": 3.2006,
@@ -402,7 +415,7 @@
   },
   "moire_after": {
     "cut1_classic.png": 0.7969,
-    "cut1_liquid.png": 0.7672,
+    "cut1_liquid.png": 0.7648,
     "cut1_holo_glitter.png": 2.0009,
     "cut1_pearl.png": 0.7204
   },
@@ -418,16 +431,16 @@
     "1024_holo_glitter": 1244.48
   },
   "comparisons": {
-    "512_liquid_active_vs_p0_7pass": 2.24,
-    "512_liquid_active_vs_p0_opt_a": 1.15,
+    "512_liquid_active_vs_p0_7pass": 2.48,
+    "512_liquid_active_vs_p0_opt_a": 1.27,
     "512_classic_vs_p0_7pass": 3.58,
     "512_classic_vs_p0_opt_b": 1.52,
-    "512_classic_vs_cut1": 0.9,
-    "512_liquid_active_vs_cut1": 0.79,
-    "512_holo_glitter_vs_cut1": 0.62,
-    "1024_liquid_active_vs_p0_7pass": 2.93,
-    "1024_liquid_active_vs_p0_opt_a": 1.37,
-    "1024_classic_vs_p0_7pass": 3.63
+    "512_classic_vs_cut1": 0.89,
+    "512_liquid_active_vs_cut1": 0.88,
+    "512_holo_glitter_vs_cut1": 0.79,
+    "1024_liquid_active_vs_p0_7pass": 2.78,
+    "1024_liquid_active_vs_p0_opt_a": 1.3,
+    "1024_classic_vs_p0_7pass": 2.8
   },
   "phase0_baseline_us": {
     "512_baseline_7pass_realtime": 939.45,
@@ -443,8 +456,8 @@
   "source_stats": [
     {
       "path": "apps/lookdev-studio/index.html",
-      "lines": 117,
-      "bytes": 5286
+      "lines": 229,
+      "bytes": 11107
     },
     {
       "path": "apps/lookdev-studio/src/albums.ts",
@@ -453,18 +466,18 @@
     },
     {
       "path": "apps/lookdev-studio/src/main.ts",
-      "lines": 469,
-      "bytes": 16861
+      "lines": 752,
+      "bytes": 26595
     },
     {
       "path": "apps/lookdev-studio/src/style.css",
-      "lines": 503,
-      "bytes": 10978
+      "lines": 1019,
+      "bytes": 24117
     },
     {
       "path": "packages/vinyl-core/src/audio/engine.ts",
-      "lines": 199,
-      "bytes": 6637
+      "lines": 201,
+      "bytes": 6700
     },
     {
       "path": "packages/vinyl-core/src/audio/workletCode.ts",
@@ -478,8 +491,8 @@
     },
     {
       "path": "packages/vinyl-core/src/controller.ts",
-      "lines": 497,
-      "bytes": 15156
+      "lines": 523,
+      "bytes": 15888
     },
     {
       "path": "packages/vinyl-core/src/gl/geometry.ts",
@@ -528,8 +541,8 @@
     },
     {
       "path": "packages/vinyl-core/src/physics/gravity.ts",
-      "lines": 79,
-      "bytes": 2368
+      "lines": 87,
+      "bytes": 2587
     },
     {
       "path": "packages/vinyl-core/src/physics/motor.ts",
@@ -550,22 +563,22 @@
   "bundle_stats": {
     "files": [
       {
-        "path": "assets/index-CLlv8BiG.js",
-        "rawBytes": 105503,
-        "gzipBytes": 32726
+        "path": "assets/index-Bt1HqHi6.css",
+        "rawBytes": 19226,
+        "gzipBytes": 4770
       },
       {
-        "path": "assets/index-DgQ2NXRo.css",
-        "rawBytes": 8529,
-        "gzipBytes": 2570
+        "path": "assets/index-C5nlYu3q.js",
+        "rawBytes": 111476,
+        "gzipBytes": 34255
       },
       {
         "path": "index.html",
-        "rawBytes": 5335,
-        "gzipBytes": 1707
+        "rawBytes": 11156,
+        "gzipBytes": 2671
       }
     ],
-    "totalRawBytes": 119367,
-    "totalGzipBytes": 37003
+    "totalRawBytes": 141858,
+    "totalGzipBytes": 41696
   }
 }

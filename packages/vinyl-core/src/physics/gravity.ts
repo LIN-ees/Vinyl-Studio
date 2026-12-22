@@ -42,6 +42,14 @@ export class VirtualGravity {
     return this.energy >= VirtualGravity.SLEEP_THRESHOLD;
   }
 
+  get isTiltSettled(): boolean {
+    return (
+      Math.abs(this.tiltX - this.targetTiltX) < 0.002 &&
+      Math.abs(this.tiltY - this.targetTiltY) < 0.002 &&
+      Math.hypot(this.velX, this.velY) < 0.004
+    );
+  }
+
   step(dt: number, omega: number): void {
     const safeDt = Math.max(0, Math.min(0.05, dt));
     const dOmega = Math.abs(omega - this.prevOmega);

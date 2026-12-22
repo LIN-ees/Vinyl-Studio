@@ -31,6 +31,7 @@ export interface TurntableStateSnapshot {
   perfTier: PerfTier;
   progress: number;
   armState: string;
+  volume: number;
   crackle: number;
   hifiBypass: boolean;
   fps: number;
@@ -50,8 +51,9 @@ export class VinylTurntable {
   private lastDrawMs = 0;
   private accumTime = 0;
   private isPlaying = false;
-  private progress = 0.08;
+  private progress = 0;
   private perfTier: PerfTier = 'high60';
+  private volume = 0.85;
   private crackle = 0.38;
   private hifiBypass = false;
   private fps = 0;
@@ -331,6 +333,24 @@ export class VinylTurntable {
     this.emitState(true);
   }
 
+  setVolume(level: number): void {
+    this.volume = Math.max(0, Math.min(1, level));
+    this.audio.setVolume(this.volume);
+    this.emitState(true);
+  }
+
+  seek(progress: number): void {
+    const p = Math.max(0, Math.min(1, progress));
+    this.progress = p;
+    this.audio.seek(p);
+    if (this.tonearm.isTracking) {
+      this.tonearm.syncTrackProgress(p);
+    }
+    this.dirty = true;
+    this.wakeLoop();
+    this.emitState(true);
+  }
+
   shake(): void {
     this.gravity.injectShake(1.35 * (Math.random() > 0.5 ? 1 : -1), -0.95);
     this.dirty = true;
@@ -438,13 +458,18 @@ export class VinylTurntable {
     }
 
     // Idle zero-rAF sleep when completely settled (0 GPU draws, 0 CPU wakeups!)
+    // Non-liquid finishes skip the ~6s fluid energy decay once tilt spring settles.
     const crossfading = this.renderer.uniforms.crossfadeMix > 0.001;
+    const fluidOrTiltActive =
+      this.renderer.finish === 'liquid'
+        ? this.gravity.shouldStepFluid
+        : !this.gravity.isTiltSettled;
     const stillActive =
       this.isPlaying ||
       this.dragMode !== 'none' ||
       !this.motor.isSettled ||
       !this.tonearm.isSettled ||
-      this.gravity.shouldStepFluid ||
+      fluidOrTiltActive ||
       crossfading ||
       this.dirty;
 
@@ -466,6 +491,7 @@ export class VinylTurntable {
       perfTier: this.perfTier,
       progress: this.progress,
       armState: this.tonearm.state,
+      volume: this.volume,
       crackle: this.crackle,
       hifiBypass: this.hifiBypass,
       fps: this.fps,

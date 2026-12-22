@@ -285,6 +285,7 @@ def main() -> None:
     gpu_info = {}
     dynamic_proofs = {}
     idle_hud_proof = {}
+    cut16_ui_proofs = {}
     # Exact pre-Cut-1.5b bowtie cross-derivative |d^2L/dxdy| baseline captured before overwriting Cut 1.5 PNGs
     moire_before = {
         "cut1_classic.png": 3.2006,
@@ -426,8 +427,8 @@ def main() -> None:
                 }
                 print(f"[cut1.5b] dynamic proofs: {dynamic_proofs}", flush=True)
 
-            # Verify honest paused idle HUD & real zero-rAF sleep on normal "/" page
-            idle_page = browser.new_page(viewport={"width": 1280, "height": 860})
+            # Verify honest paused idle HUD, fast non-liquid zero-rAF sleep, and Cut 1.6 UI invariants at 1280x800
+            idle_page = browser.new_page(viewport={"width": 1280, "height": 800})
             idle_page.add_init_script("""
               window.__RAF_COUNT__ = 0;
               const _origRaf = window.requestAnimationFrame.bind(window);
@@ -437,6 +438,8 @@ def main() -> None:
               };
             """)
             idle_page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            idle_page.evaluate("() => window.localStorage.clear()")
+            idle_page.reload(wait_until="networkidle")
             t_idle_start = time.monotonic()
             idle_page.wait_for_function(
                 "() => (document.getElementById('telemetry-summary')?.textContent || '').trim() === 'IDLE · 0 µs · 0 draws'",
@@ -465,9 +468,101 @@ def main() -> None:
                 "pixel_mean_diff": pixel_mean_diff,
                 "pixel_max_diff": pixel_max_diff,
                 "canvas_identical": canvas_identical,
-                "idle_ok": hud_t0 == "IDLE · 0 µs · 0 draws" and hud_t1 == "IDLE · 0 µs · 0 draws" and int(raf_after_2s) == 0 and canvas_identical,
+                "idle_ok": (
+                    settle_sec < 1.5
+                    and hud_t0 == "IDLE · 0 µs · 0 draws"
+                    and hud_t1 == "IDLE · 0 µs · 0 draws"
+                    and int(raf_after_2s) == 0
+                    and canvas_identical
+                ),
             }
-            print(f"[cut1.5b] idle HUD & zero-rAF proof: {idle_hud_proof}", flush=True)
+            print(f"[cut1.6] idle HUD & fast zero-rAF proof: {idle_hud_proof}", flush=True)
+
+            # Screenshot 1: Dark Immersion (Studio Dark, Naked, PRISM holo_glitter, drawer closed)
+            progress_aria0 = idle_page.locator("#progress-hit").get_attribute("aria-valuenow")
+            progress_width0 = idle_page.evaluate("() => document.getElementById('progress-fill')?.style.width || ''")
+            progress_zero_ok = progress_aria0 == "0" and (progress_width0 == "" or progress_width0.startswith("0"))
+            idle_page.screenshot(path=str(RENDERS_DIR / "cut16_dark_immersion.png"))
+            print(f"[cut1.6] saved cut16_dark_immersion.png (progress_zero_ok={progress_zero_ok}, width={progress_width0!r})", flush=True)
+
+            # Keyboard & drawer invariants
+            title_init = idle_page.locator("#track-title").inner_text().strip()
+            idle_page.keyboard.press("i")
+            idle_page.wait_for_timeout(480)
+            drawer_open_ok = idle_page.evaluate("() => document.body.classList.contains('drawer-open')")
+
+            idle_page.keyboard.press("ArrowRight")
+            idle_page.wait_for_timeout(650)
+            title_next = idle_page.locator("#track-title").inner_text().strip()
+            idle_page.keyboard.press("ArrowLeft")
+            idle_page.wait_for_timeout(650)
+            title_back = idle_page.locator("#track-title").inner_text().strip()
+
+            # VELVET (liquid) shows Shake, Classic hides Shake
+            idle_page.locator("#album-group .album-chip[data-id='midnight_velvet']").click()
+            idle_page.wait_for_timeout(750)
+            shake_visible_liquid = idle_page.locator("#btn-shake").is_visible()
+
+            # Screenshot 2: Dark + STUDIO drawer open (VELVET liquid, Shake visible, disc shifted left)
+            idle_page.screenshot(path=str(RENDERS_DIR / "cut16_dark_drawer.png"))
+            print("[cut1.6] saved cut16_dark_drawer.png", flush=True)
+
+            idle_page.locator("#finish-group .seg-btn[data-finish='classic']").click()
+            idle_page.wait_for_timeout(200)
+            shake_hidden_classic = not idle_page.locator("#btn-shake").is_visible()
+
+            # F3 toggles DEV accordion
+            idle_page.keyboard.press("F3")
+            idle_page.wait_for_timeout(320)
+            dev_open_ok = idle_page.evaluate("() => Boolean(document.querySelector('.dev-section.open'))")
+
+            # Warm Paper + Aluminum + SOLARIS pearl: capture both drawer-open and clean closed states
+            idle_page.keyboard.press("F3")
+            idle_page.wait_for_timeout(160)
+            idle_page.locator("#album-group .album-chip[data-id='solaris_gold']").click()
+            idle_page.locator("#plinth-group .mat-card[data-plinth='aluminum']").click()
+            idle_page.locator("#backdrop-group .mat-card[data-backdrop='paper']").click()
+            idle_page.locator("#speed-group .speed-btn[data-preset='gentle']").click()
+            idle_page.wait_for_timeout(900)
+            idle_page.screenshot(path=str(RENDERS_DIR / "cut16_paper_drawer.png"))
+            print("[cut1.6] saved cut16_paper_drawer.png", flush=True)
+            idle_page.keyboard.press("i")
+            idle_page.wait_for_timeout(550)
+            idle_page.screenshot(path=str(RENDERS_DIR / "cut16_paper_alu.png"))
+            print("[cut1.6] saved cut16_paper_alu.png", flush=True)
+
+            idle_page.reload(wait_until="networkidle")
+            idle_page.wait_for_timeout(500)
+            persisted_ok = idle_page.evaluate("""() => (
+              document.body.dataset.backdrop === 'paper' &&
+              document.body.dataset.plinth === 'aluminum' &&
+              document.querySelector('#speed-group .speed-btn.active')?.getAttribute('data-preset') === 'gentle' &&
+              document.getElementById('track-title')?.textContent?.trim() === 'SOLARIS'
+            )""")
+            idle_page.evaluate("() => window.localStorage.clear()")
+
+            cut16_ui_proofs = {
+                "title_init": title_init,
+                "title_next": title_next,
+                "title_back": title_back,
+                "drawer_open_ok": drawer_open_ok,
+                "arrows_ok": title_next != title_init and title_back == title_init,
+                "shake_visible_liquid": shake_visible_liquid,
+                "shake_hidden_classic": shake_hidden_classic,
+                "dev_open_ok": dev_open_ok,
+                "progress_zero_ok": progress_zero_ok,
+                "persisted_ok": persisted_ok,
+                "ui_all_ok": all([
+                    drawer_open_ok,
+                    title_next != title_init and title_back == title_init,
+                    shake_visible_liquid,
+                    shake_hidden_classic,
+                    dev_open_ok,
+                    progress_zero_ok,
+                    persisted_ok,
+                ]),
+            }
+            print(f"[cut1.6] UI proofs: {cut16_ui_proofs}", flush=True)
             idle_page.close()
 
             browser.close()
@@ -514,6 +609,7 @@ def main() -> None:
         "audits": audits,
         "dynamic_proofs": dynamic_proofs,
         "idle_hud_proof": idle_hud_proof,
+        "cut16_ui_proofs": cut16_ui_proofs,
         "moire_before": moire_before,
         "moire_after": moire_after,
         "cut1_baseline_us": CUT1_BASELINE_US,
@@ -528,13 +624,13 @@ def main() -> None:
     total_lines = sum(x["lines"] for x in src_stats)
     total_bytes = sum(x["bytes"] for x in src_stats)
     md = [
-        "# Vinyl Studio — Cut 1.5b (`PRISM VS-004`) 实证 GPU 与视觉验收报告",
+        "# Vinyl Studio — Cut 1.6 (`Zero-Chrome UI` & Fast Idle) 实证 GPU 与视觉验收报告",
         "",
         f"> 生成时间：`{payload['timestamp']}` · 渲染器：`{gpu_info.get('renderer')}`",
         "",
-        "## 1. 同口径真实硬件 GPU 耗时演进（Cut 1 → Cut 1.5b · Intel UHD D3D11 · 300 查询 · 60 帧 1024² 预热）",
+        "## 1. 同口径真实硬件 GPU 耗时演进（Cut 1 → Cut 1.6 · Intel UHD D3D11 · 300 查询 · 60 帧 1024² 预热）",
         "",
-        "| 分辨率 | 模式 | Cut 1 (µs) | Cut 1.5b Mean (µs) | P50 / P95 / P99 (µs) | Draws/帧 | 有效/Disjoint |",
+        "| 分辨率 | 模式 | Cut 1 (µs) | Cut 1.6 Mean (µs) | P50 / P95 / P99 (µs) | Draws/帧 | 有效/Disjoint |",
         "| :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
     ]
     for r in results:
@@ -559,7 +655,8 @@ def main() -> None:
         "## 2. 自动化像素与动态物理断言",
         "",
         f"- **顺时针与动态闪粉实证**：`{dynamic_proofs}`",
-        f"- **暂停态零空转与诚实 HUD 实证**：`{idle_hud_proof}`",
+        f"- **暂停态零空转与快速休眠实证**：`{idle_hud_proof}`",
+        f"- **Cut 1.6 UI 与持久化实证**：`{cut16_ui_proofs}`",
         f"- **摩尔纹交叉二阶导能量 `mean(|d²L/dxdy|)`**：before `{moire_before}` → after `{moire_after}`",
         "",
         "| 渲染图 | 四角透明 | 盘面非空 | J型弯管连贯 (弧/前臂) | 呼吸间距 | 无接缝 (跳变/邻域) | 摩尔纹能量 |",

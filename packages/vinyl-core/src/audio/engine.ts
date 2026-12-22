@@ -13,6 +13,7 @@ export class VinylAudioEngine {
   private initPromise: Promise<void> | null = null;
   private progress = 0;
   private crackleLevel = 0.38;
+  private volume = 0.85;
   private hifiBypass = false;
   private hasCustomTrack = false;
   private pendingTrack: { left: Float32Array; right: Float32Array; sampleRate: number } | null = null;
@@ -44,7 +45,7 @@ export class VinylAudioEngine {
         outputChannelCount: [2],
       });
       const gain = ctx.createGain();
-      gain.gain.value = 0.85;
+      gain.gain.value = this.volume;
       node.connect(gain);
       gain.connect(ctx.destination);
 
@@ -125,8 +126,9 @@ export class VinylAudioEngine {
   }
 
   setVolume(vol: number): void {
+    this.volume = Math.max(0, Math.min(1, vol));
     if (this.gainNode) {
-      this.gainNode.gain.value = Math.max(0, Math.min(1, vol));
+      this.gainNode.gain.value = this.volume;
     }
   }
 

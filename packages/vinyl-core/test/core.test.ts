@@ -181,3 +181,14 @@ test('VirtualGravity energy gate decays cleanly to FBO sleep', () => {
   assert.equal(g.shouldStepFluid, false);
   assert.equal(g.energy, 0);
 });
+
+test('VirtualGravity isTiltSettled sleeps quickly for non-liquid finishes', () => {
+  const g = new VirtualGravity();
+  assert.equal(g.isTiltSettled, true);
+  g.setParallax(0.5, -0.35);
+  g.step(1 / 60, 0);
+  assert.equal(g.isTiltSettled, false);
+  for (let i = 0; i < 150; i++) g.step(1 / 60, 0); // 2.5s
+  assert.equal(g.isTiltSettled, true);
+  assert.equal(g.shouldStepFluid, true); // fluid energy still decaying (~6s)
+});
