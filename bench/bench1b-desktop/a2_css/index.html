@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: transparent !important;
+    }
+    #disc {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      object-fit: contain; transform-origin: 50% 50%;
+      animation: spin6 10s linear infinite;
+      will-change: transform;
+    }
+    @keyframes spin6 {
+      from { transform: rotate(0deg); }
+      to   { transform: rotate(360deg); }
+    }
+  </style>
+</head>
+<body>
+  <img id="disc" src="./cut1_holo_glitter.png" alt="vinyl" />
+</body>
+</html>

@@ -1,0 +1,17 @@
+[package]
+name = "wgpu-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] }
+winit = "0.30.13"
+pollster = "1.0.3"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
