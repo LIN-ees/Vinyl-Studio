@@ -38,6 +38,12 @@ export interface TurntableStateSnapshot {
   telemetry: GpuTelemetry;
 }
 
+export function shouldSkipFrame(perfTier: PerfTier, nowMs: number, lastDrawMs: number): boolean {
+  if (perfTier === 'eco_css') return true;
+  const minInterval = perfTier === 'balanced30' ? 32.0 : 15.8;
+  return lastDrawMs > 0 && nowMs - lastDrawMs < minInterval;
+}
+
 export class VinylTurntable {
   public readonly renderer: VinylRenderer;
   public readonly motor = new PlatterMotor();
@@ -422,8 +428,7 @@ export class VinylTurntable {
     this.rafId = null;
     if (this.manualFrozen || this.pageHidden || this.perfTier === 'eco_css') return;
 
-    const minInterval = this.perfTier === 'balanced30' ? 32.0 : 0;
-    if (minInterval > 0 && nowMs - this.lastDrawMs < minInterval) {
+    if (shouldSkipFrame(this.perfTier, nowMs, this.lastDrawMs)) {
       this.rafId = requestAnimationFrame(this.tick);
       return;
     }

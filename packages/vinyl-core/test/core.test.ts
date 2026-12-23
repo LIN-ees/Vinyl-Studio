@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { extractVinylPalette, oklabToRgb, rgbToOklab } from '../src/color/oklab.ts';
+import { shouldSkipFrame } from '../src/controller.ts';
 import { VirtualGravity } from '../src/physics/gravity.ts';
 import { PlatterMotor } from '../src/physics/motor.ts';
 import {
@@ -191,4 +192,29 @@ test('VirtualGravity isTiltSettled sleeps quickly for non-liquid finishes', () =
   for (let i = 0; i < 150; i++) g.step(1 / 60, 0); // 2.5s
   assert.equal(g.isTiltSettled, true);
   assert.equal(g.shouldStepFluid, true); // fluid energy still decaying (~6s)
+});
+
+test('shouldSkipFrame caps high60 (~60fps) and balanced30 (~30fps) on 240Hz displays', () => {
+  const simulate = (tier: 'high60' | 'balanced30'): { draws: number; dtSumSec: number } => {
+    let lastDrawMs = 0;
+    let draws = 0;
+    let dtSumSec = 0;
+    for (let i = 0; i < 240; i++) {
+      const nowMs = 1000 + i * (1000 / 240);
+      if (shouldSkipFrame(tier, nowMs, lastDrawMs)) continue;
+      if (lastDrawMs > 0) {
+        dtSumSec += (nowMs - lastDrawMs) / 1000;
+      }
+      lastDrawMs = nowMs;
+      draws++;
+    }
+    return { draws, dtSumSec };
+  };
+  const s60 = simulate('high60');
+  const s30 = simulate('balanced30');
+  assert.ok(s60.draws >= 58 && s60.draws <= 63, `high60 drew ${s60.draws} times in 1s @ 240Hz`);
+  assert.ok(s30.draws >= 29 && s30.draws <= 32, `balanced30 drew ${s30.draws} times in 1s @ 240Hz`);
+  assert.ok(s60.dtSumSec >= 0.95 && s60.dtSumSec <= 1.05, `high60 dtSum=${s60.dtSumSec}`);
+  assert.ok(s30.dtSumSec >= 0.95 && s30.dtSumSec <= 1.05, `balanced30 dtSum=${s30.dtSumSec}`);
+  assert.equal(shouldSkipFrame('eco_css', 2000, 0), true);
 });
