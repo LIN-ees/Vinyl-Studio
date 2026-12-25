@@ -142,22 +142,25 @@ export const DEMO_ALBUMS: DemoAlbum[] = [
     bands: [0.24, 0.44, 0.63, 0.81],
     defaultFinish: 'holo_glitter',
     draw(ctx, s) {
-      const g = ctx.createLinearGradient(0, 0, s, s);
-      g.addColorStop(0, '#0e172c');
-      g.addColorStop(0.45, '#1d3c74');
-      g.addColorStop(1, '#6c9cd4');
+      // Rotation-invariant, center-symmetric deep indigo radial base (no baked directional lighting)
+      const g = ctx.createRadialGradient(s * 0.5, s * 0.5, s * 0.05, s * 0.5, s * 0.5, s * 0.54);
+      g.addColorStop(0, '#234682');
+      g.addColorStop(0.55, '#183262');
+      g.addColorStop(1, '#102042');
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, s, s);
 
-      // Minimal geometric diagonal beam
-      ctx.fillStyle = 'rgba(220, 238, 255, 0.20)';
+      // Subtle concentric hairline rings
+      ctx.strokeStyle = 'rgba(214, 235, 255, 0.30)';
+      ctx.lineWidth = s * 0.007;
       ctx.beginPath();
-      ctx.moveTo(0, s * 0.72);
-      ctx.lineTo(s * 0.72, 0);
-      ctx.lineTo(s * 0.92, 0);
-      ctx.lineTo(s * 0.16, s);
-      ctx.closePath();
-      ctx.fill();
+      ctx.arc(s * 0.5, s * 0.5, s * 0.39, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(214, 235, 255, 0.14)';
+      ctx.lineWidth = s * 0.0035;
+      ctx.beginPath();
+      ctx.arc(s * 0.5, s * 0.5, s * 0.305, 0, Math.PI * 2);
+      ctx.stroke();
 
       drawLabelTypography(ctx, s, 'PRISM', 'Glassworks', 'VS-004', '#f2f7ff', '#d6ebff', {
         subWeight: 700,

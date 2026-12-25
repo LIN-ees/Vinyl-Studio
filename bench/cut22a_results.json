@@ -1,0 +1,277 @@
+{
+  "timestamp": "2026-12-23T23:52:40",
+  "logical_cpus": 32,
+  "exe_bytes": 6631424,
+  "default_cover_prism_bytes": 118040,
+  "rs_total_lines": 4443,
+  "rs_total_bytes": 170123,
+  "file_stats": [
+    {
+      "path": "crates/vinyl-widget/src/config.rs",
+      "lines": 178,
+      "bytes": 4718
+    },
+    {
+      "path": "crates/vinyl-widget/src/main.rs",
+      "lines": 1046,
+      "bytes": 40088
+    },
+    {
+      "path": "crates/vinyl-widget/src/physics.rs",
+      "lines": 383,
+      "bytes": 13091
+    },
+    {
+      "path": "crates/vinyl-widget/src/renderer.rs",
+      "lines": 1142,
+      "bytes": 45264
+    },
+    {
+      "path": "crates/vinyl-widget/src/shaders.rs",
+      "lines": 791,
+      "bytes": 31800
+    },
+    {
+      "path": "crates/vinyl-widget/src/smtc.rs",
+      "lines": 485,
+      "bytes": 19378
+    },
+    {
+      "path": "crates/vinyl-widget/src/win32_shell.rs",
+      "lines": 418,
+      "bytes": 15784
+    },
+    {
+      "path": "crates/vinyl-widget/Cargo.toml",
+      "lines": 35,
+      "bytes": 935
+    },
+    {
+      "path": "crates/vinyl-widget/assets/default_cover_prism.png",
+      "lines": null,
+      "bytes": 118040
+    }
+  ],
+  "bench1b_b_ref": {
+    "first_frame_ms": 2311.61,
+    "spin60": {
+      "n": 57,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 91.48,
+      "priv_ws_peak_mb": 91.48,
+      "priv_commit_med_mb": 118.43,
+      "priv_commit_peak_mb": 118.43,
+      "total_ws_med_mb": 126.84,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 82.7,
+      "shr_vram_peak_mb": 82.7,
+      "cpu_core_avg_pct": 2.83,
+      "cpu_sys_avg_pct": 0.09,
+      "gpu_3d_avg_pct": 2.16,
+      "gpu_all_avg_pct": 2.16
+    },
+    "spin30": {
+      "n": 58,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 91.48,
+      "priv_ws_peak_mb": 91.48,
+      "priv_commit_med_mb": 118.39,
+      "priv_commit_peak_mb": 118.39,
+      "total_ws_med_mb": 126.85,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 82.7,
+      "shr_vram_peak_mb": 82.7,
+      "cpu_core_avg_pct": 3.0,
+      "cpu_sys_avg_pct": 0.09,
+      "gpu_3d_avg_pct": 1.2,
+      "gpu_all_avg_pct": 1.2
+    },
+    "idle": {
+      "n": 86,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 91.41,
+      "priv_ws_peak_mb": 91.43,
+      "priv_commit_med_mb": 118.26,
+      "priv_commit_peak_mb": 118.29,
+      "total_ws_med_mb": 126.78,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 82.7,
+      "shr_vram_peak_mb": 82.7,
+      "cpu_core_avg_pct": 0.42,
+      "cpu_sys_avg_pct": 0.01,
+      "gpu_3d_avg_pct": 0.0,
+      "gpu_all_avg_pct": 0.0
+    }
+  },
+  "cold_start": {
+    "run1": {
+      "adapter_ms": 1820.01,
+      "device_ms": 40.94,
+      "pipeline_ms": 363.34,
+      "bake_ms": 0.6,
+      "first_frame_ms": 2310.84,
+      "adapter": "Intel(R)",
+      "wall_proc_ms": 2874.6,
+      "host_info": "HOST_INFO pid=14612 dpi=120 scale=1.250 phys=512x512 logical=260 finish=Holo"
+    },
+    "run2_3_median": {
+      "adapter_ms": 714.88,
+      "device_ms": 44.91,
+      "pipeline_ms": 369.64,
+      "bake_ms": 0.65,
+      "first_frame_ms": 1215.8,
+      "wall_proc_ms": 1768.81
+    },
+    "bench1b_b_first_frame_ms": 2311.61
+  },
+  "cases": {
+    "phys512_usage": {
+      "label": "512_usage_holo",
+      "phys_size": 512,
+      "finish": "holo",
+      "host_info": "HOST_INFO pid=45728 dpi=120 scale=1.250 phys=512x512 logical=260 finish=Holo",
+      "startup_timing": {
+        "adapter_ms": 659.04,
+        "device_ms": 45.82,
+        "pipeline_ms": 368.54,
+        "bake_ms": 0.62,
+        "first_frame_ms": 1163.88,
+        "adapter": "Intel(R)"
+      },
+      "fps_lines": [
+        "FPS:spin60:60.19:FRAMES=1204",
+        "FPS:spin30:30.00:FRAMES=600",
+        "FPS:idle:0.00:FRAMES=0"
+      ],
+      "stages": {
+        "spin60": {
+          "n": 38,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 95.4,
+          "priv_ws_peak_mb": 95.4,
+          "priv_commit_med_mb": 122.52,
+          "priv_commit_peak_mb": 122.52,
+          "total_ws_med_mb": 131.41,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 82.98,
+          "shr_vram_peak_mb": 82.98,
+          "cpu_core_avg_pct": 2.69,
+          "cpu_sys_avg_pct": 0.08,
+          "gpu_3d_avg_pct": 5.89,
+          "gpu_all_avg_pct": 5.89
+        },
+        "spin30": {
+          "n": 39,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 95.38,
+          "priv_ws_peak_mb": 95.4,
+          "priv_commit_med_mb": 122.48,
+          "priv_commit_peak_mb": 122.52,
+          "total_ws_med_mb": 131.39,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 82.98,
+          "shr_vram_peak_mb": 82.98,
+          "cpu_core_avg_pct": 1.59,
+          "cpu_sys_avg_pct": 0.05,
+          "gpu_3d_avg_pct": 3.25,
+          "gpu_all_avg_pct": 3.25
+        },
+        "idle": {
+          "n": 39,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 95.38,
+          "priv_ws_peak_mb": 95.38,
+          "priv_commit_med_mb": 122.48,
+          "priv_commit_peak_mb": 122.48,
+          "total_ws_med_mb": 131.39,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 82.98,
+          "shr_vram_peak_mb": 82.98,
+          "cpu_core_avg_pct": 0.0,
+          "cpu_sys_avg_pct": 0.0,
+          "gpu_3d_avg_pct": 0.0,
+          "gpu_all_avg_pct": 0.0
+        }
+      },
+      "pdh_init_codes": {
+        "dedicated": "0x0",
+        "shared": "0x0",
+        "engine": "0x0"
+      }
+    },
+    "daily325_usage": {
+      "label": "325_daily_usage_holo",
+      "phys_size": 325,
+      "finish": "holo",
+      "host_info": "HOST_INFO pid=46444 dpi=120 scale=1.250 phys=325x325 logical=260 finish=Holo",
+      "startup_timing": {
+        "adapter_ms": 641.28,
+        "device_ms": 45.23,
+        "pipeline_ms": 354.33,
+        "bake_ms": 0.64,
+        "first_frame_ms": 1122.87,
+        "adapter": "Intel(R)"
+      },
+      "fps_lines": [
+        "FPS:spin60:60.17:FRAMES=1204",
+        "FPS:spin30:30.00:FRAMES=600",
+        "FPS:idle:0.00:FRAMES=0"
+      ],
+      "stages": {
+        "spin60": {
+          "n": 39,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 94.87,
+          "priv_ws_peak_mb": 94.87,
+          "priv_commit_med_mb": 122.33,
+          "priv_commit_peak_mb": 122.33,
+          "total_ws_med_mb": 130.89,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 81.98,
+          "shr_vram_peak_mb": 81.98,
+          "cpu_core_avg_pct": 4.71,
+          "cpu_sys_avg_pct": 0.15,
+          "gpu_3d_avg_pct": 4.13,
+          "gpu_all_avg_pct": 4.13
+        },
+        "spin30": {
+          "n": 38,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 94.85,
+          "priv_ws_peak_mb": 94.87,
+          "priv_commit_med_mb": 122.29,
+          "priv_commit_peak_mb": 122.33,
+          "total_ws_med_mb": 130.87,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 81.98,
+          "shr_vram_peak_mb": 81.98,
+          "cpu_core_avg_pct": 1.47,
+          "cpu_sys_avg_pct": 0.05,
+          "gpu_3d_avg_pct": 2.19,
+          "gpu_all_avg_pct": 2.19
+        },
+        "idle": {
+          "n": 39,
+          "proc_count_med": 1,
+          "priv_ws_med_mb": 94.85,
+          "priv_ws_peak_mb": 94.85,
+          "priv_commit_med_mb": 122.29,
+          "priv_commit_peak_mb": 122.29,
+          "total_ws_med_mb": 130.87,
+          "ded_vram_med_mb": 0.0,
+          "shr_vram_med_mb": 81.98,
+          "shr_vram_peak_mb": 81.98,
+          "cpu_core_avg_pct": 0.0,
+          "cpu_sys_avg_pct": 0.0,
+          "gpu_3d_avg_pct": 0.0,
+          "gpu_all_avg_pct": 0.0
+        }
+      },
+      "pdh_init_codes": {
+        "dedicated": "0x0",
+        "shared": "0x0",
+        "engine": "0x0"
+      }
+    }
+  }
+}

@@ -153,11 +153,10 @@ void main() {
         // Organic cotton paper fiber micro-grain
         float fiber = 0.945 + 0.055 * vnoise(lp * 210.0) * 0.7 + 0.022 * vnoise(lp * 460.0);
         vec3 lblCol = cover * fiber;
-        // Authentic LP recessed pressing ring groove aligned to 10:30 top-left light
+        // Symmetric pressing-ring ambient shadow (directional 10:30 lighting stays in disc world-space)
         float pressDist = (r - PRESS_RING_R) / 0.0075;
         float pressShadow = exp(-pressDist * pressDist);
-        float pressSlope = -pressDist * pressShadow;
-        lblCol *= (1.0 - 0.16 * pressShadow + 0.05 * pressSlope * sign(-lp.x + lp.y * 0.8 + 0.001));
+        lblCol *= (1.0 - 0.16 * pressShadow);
         // Subtle outer label bevel rim
         float lblRim = smoothstep(LABEL_R - 0.014, LABEL_R - 0.002, r);
         lblCol *= (1.0 - 0.18 * lblRim);
