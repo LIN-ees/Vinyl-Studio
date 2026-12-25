@@ -39,9 +39,9 @@ struct Uniforms {
   rim_highlight: vec4<f32>,
   track_bands: vec4<f32>,
   finish_id: i32,
-  _pad0: i32,
-  _pad1: i32,
-  _pad2: i32,
+  plinth_id: i32,
+  plinth_scale: f32,
+  is_playing: f32,
 };
 
 fn hash11(p_in: f32) -> f32 {
@@ -131,4 +131,18 @@ fn fast_pow16(x_in: f32) -> f32 {
 fn fast_pow32(x: f32) -> f32 {
   let p = fast_pow16(x);
   return p * p;
+}
+
+fn srgb_to_linear_v3(c_in: vec3<f32>) -> vec3<f32> {
+  let c = clamp(c_in, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = c / 12.92;
+  let hi = pow((c + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+  return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb_v3(c_in: vec3<f32>) -> vec3<f32> {
+  let c = clamp(c_in, vec3<f32>(0.0), vec3<f32>(1.0));
+  let lo = c * 12.92;
+  let hi = 1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+  return select(hi, lo, c <= vec3<f32>(0.0031308));
 }

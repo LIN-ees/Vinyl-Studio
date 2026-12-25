@@ -1,0 +1,282 @@
+//! Unit tests for Stage 2B vinyl-widget (13 deterministic, GPU-free tests).
+
+use std::time::{Duration, Instant};
+
+use crate::config::{FinishKind, PlinthKind, SpeedPreset};
+use crate::drag::DragState;
+use crate::palette::{extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab};
+use crate::physics::{
+    angle_for_radius, compute_smtc_progress, desired_frame_interval, hit_test_ndc,
+    stylus_pos_for_angle, VirtualGravity, GROOVE_INNER, GROOVE_OUTER, SMTC_NO_DURATION_PROGRESS,
+};
+use crate::renderer::generate_rgba_mip_chain;
+use crate::smtc::{crop_cover_square_rgba, fnv1a_64};
+use crate::win32_shell::truncate_utf16_safe;
+
+#[test]
+fn tonearm_law_of_cosines_round_trip() {
+    for i in 0..=20 {
+        let r = GROOVE_INNER + (i as f32 / 20.0) * (GROOVE_OUTER - GROOVE_INNER);
+        let a = angle_for_radius(r);
+        let (_, _, rr) = stylus_pos_for_angle(a);
+        assert!((rr - r).abs() < 1e-4, "r mismatch: {rr} vs {r}");
+    }
+}
+
+#[test]
+fn hit_test_joint_disc_and_tonearm() {
+    assert!(hit_test_ndc(0.0, 0.0, 0.05, false));
+    assert!(hit_test_ndc(0.78, 0.0, 0.05, false));
+    assert!(hit_test_ndc(0.765, 0.585, 0.05, false)); // pivot outside disc
+    assert!(hit_test_ndc(0.775, 0.76, 0.05, false)); // counterweight outside disc
+    assert!(!hit_test_ndc(-0.96, 0.96, 0.05, false));
+    assert!(!hit_test_ndc(-0.96, -0.96, 0.05, false));
+}
+
+#[test]
+fn plinth_hit_test_and_scale_bounds() {
+    assert!(hit_test_ndc(-0.78, 0.70, 0.0, true)); // inside plinth corner region
+    assert!(!hit_test_ndc(-0.84, 0.84, 0.0, true)); // rounded corner cut-out
+    assert!(!hit_test_ndc(-0.92, 0.0, 0.0, true)); // outside plinth
+    assert_eq!(PlinthKind::None.scene_scale(), 1.0);
+    assert_eq!(PlinthKind::Aluminum.scene_scale(), 0.84);
+    assert!(0.845 + 0.028 + 0.085 < 1.0); // drop shadow margin strictly inside [-1, 1]
+}
+
+#[test]
+fn smtc_progress_handles_no_duration_and_stale_ts() {
+    assert_eq!(compute_smtc_progress(true, 0.0, 0.0, -1.0), SMTC_NO_DURATION_PROGRESS);
+    assert_eq!(compute_smtc_progress(true, 10.0, 100.0, -1.0), 0.10);
+    assert!((compute_smtc_progress(true, 10.0, 100.0, 15.0) - 0.25).abs() < 1e-5);
+    assert!((compute_smtc_progress(false, 10.0, 100.0, 15.0) - 0.10).abs() < 1e-5);
+    assert_eq!(compute_smtc_progress(true, 95.0, 100.0, 30.0), 1.0);
+}
+
+#[test]
+fn utf16_tooltip_truncation_preserves_surrogate_pairs() {
+    let short = truncate_utf16_safe("Vinyl Studio — ☾ - 沙皮", 127);
+    assert_eq!(*short.last().unwrap(), 0);
+    let with_emoji = format!("{}🎵🎵🎵🎵", "A".repeat(122));
+    let trunc = truncate_utf16_safe(&with_emoji, 127);
+    assert!(trunc.len() <= 128);
+    assert_eq!(*trunc.last().unwrap(), 0);
+    assert!(String::from_utf16(&trunc[..trunc.len() - 1]).is_ok());
+}
+
+#[test]
+fn cover_center_square_crop_handles_16_by_9() {
+    let mut wide = image::RgbaImage::new(320, 180);
+    for y in 0..180 {
+        for x in 0..320 {
+            let p = if x >= 70 && x < 250 {
+                image::Rgba([0, 220, 40, 255])
+            } else {
+                image::Rgba([220, 0, 0, 255])
+            };
+            wide.put_pixel(x, y, p);
+        }
+    }
+    let dyn_img = image::DynamicImage::ImageRgba8(wide);
+    let (out_size, out) = crop_cover_square_rgba(&dyn_img, 64);
+    assert_eq!(out_size, 64);
+    assert_eq!(out.len(), 64 * 64 * 4);
+    assert!(out[1] > 180 && out[0] < 40);
+    assert_ne!(fnv1a_64(b"abc"), fnv1a_64(b"abd"));
+}
+
+#[test]
+fn cover_downscale_only_preserves_small_and_caps_large() {
+    let small = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        135,
+        135,
+        image::Rgba([40, 80, 160, 255]),
+    ));
+    let (small_sz, small_rgba) = crop_cover_square_rgba(&small, 512);
+    assert_eq!(small_sz, 135);
+    assert_eq!(small_rgba.len(), 135 * 135 * 4);
+
+    let mut wide = image::RgbaImage::new(1920, 1080);
+    for y in 0..1080 {
+        for x in 0..1920 {
+            let p = if x >= 420 && x < 1500 {
+                image::Rgba([10, 200, 30, 255])
+            } else {
+                image::Rgba([220, 10, 10, 255])
+            };
+            wide.put_pixel(x, y, p);
+        }
+    }
+    let (lg_sz, lg_rgba) = crop_cover_square_rgba(&image::DynamicImage::ImageRgba8(wide), 512);
+    assert_eq!(lg_sz, 512);
+    assert_eq!(lg_rgba.len(), 512 * 512 * 4);
+    assert!(lg_rgba[1] > 180 && lg_rgba[0] < 40);
+}
+
+#[test]
+fn mip_chain_dimensions_match_npot_and_pot() {
+    let npot = vec![128u8; 135 * 135 * 4];
+    let npot_dims: Vec<u32> = generate_rgba_mip_chain(135, &npot).into_iter().map(|(sz, _)| sz).collect();
+    assert_eq!(npot_dims, vec![135, 67, 33, 16, 8, 4, 2, 1]);
+
+    let pot = vec![64u8; 512 * 512 * 4];
+    let pot_dims: Vec<u32> = generate_rgba_mip_chain(512, &pot).into_iter().map(|(sz, _)| sz).collect();
+    assert_eq!(pot_dims.len(), 10);
+    assert_eq!(*pot_dims.first().unwrap(), 512);
+    assert_eq!(*pot_dims.last().unwrap(), 1);
+}
+
+#[test]
+fn linear_light_mip_preserves_bright_energy() {
+    // Alternating pure black (0) & pure white (255) checkerboard in sRGB:
+    // Naive sRGB avg = 128; true linear-light avg = sqrt(0.5) -> ~188!
+    let lvl0 = [
+        0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 255,
+    ];
+    let chain = generate_rgba_mip_chain(2, &lvl0);
+    assert_eq!(chain.len(), 2);
+    let m1 = &chain[1].1;
+    assert!(m1[0] >= 184 && m1[0] <= 192, "expected linear-light ~188, got {}", m1[0]);
+    assert_eq!(m1[3], 255);
+}
+
+#[test]
+fn oklab_round_trip_and_determinism() {
+    let samples = [
+        [0.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0],
+        [0.85, 0.22, 0.14],
+        [0.12, 0.45, 0.88],
+        [0.32, 0.72, 0.48],
+    ];
+    for s in samples {
+        let lab = rgb_to_oklab(s[0], s[1], s[2]);
+        let back = oklab_to_rgb(lab[0], lab[1], lab[2]);
+        for c in 0..3 {
+            assert!((s[c] - back[c]).abs() < 1e-3, "oklab mismatch {s:?} vs {back:?}");
+        }
+    }
+}
+
+#[test]
+fn oklab_curated_contrast_invariants() {
+    let mut img = vec![0u8; 64 * 64 * 4];
+    for y in 0..64 {
+        for x in 0..64 {
+            let i = (y * 64 + x) * 4;
+            if x < 32 {
+                img[i] = 28;
+                img[i + 1] = 52;
+                img[i + 2] = 110;
+            } else {
+                img[i] = 210;
+                img[i + 1] = 120;
+                img[i + 2] = 58;
+            }
+            img[i + 3] = 255;
+        }
+    }
+    let p1 = extract_vinyl_palette(&img, 64, 64);
+    let p2 = extract_vinyl_palette(&img, 64, 64);
+    assert_eq!(p1, p2);
+    let rim_l = rgb_to_oklab(p1.rim_highlight[0], p1.rim_highlight[1], p1.rim_highlight[2])[0];
+    assert!(rim_l >= 0.80, "rim highlight should be luminous, got L={rim_l}");
+}
+
+#[test]
+fn virtual_gravity_decays_to_sleep() {
+    let mut g = VirtualGravity::default();
+    g.inject_shake(2.5, -1.8);
+    assert!(g.should_step_fluid());
+    for _ in 0..240 {
+        g.step(0.05, 0.0);
+    }
+    assert!(!g.should_step_fluid(), "gravity failed to decay to sleep: energy={}", g.energy);
+    assert!(g.is_settled());
+}
+
+#[test]
+fn adaptive_frame_interval_rules() {
+    let f30 = Duration::from_nanos(33_333_333);
+    let f60 = Duration::from_nanos(16_666_667);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Holo, true, true, false, true), f30);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Holo, true, true, false, false), f60);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Holo, false, true, false, true), f60);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Holo, true, false, false, true), f60);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Liquid, true, true, true, true), f60);
+    assert_eq!(desired_frame_interval(SpeedPreset::Ambient, FinishKind::Liquid, true, true, false, true), f30);
+    assert_eq!(desired_frame_interval(SpeedPreset::Gentle, FinishKind::Holo, true, true, false, true), f60);
+    assert_eq!(desired_frame_interval(SpeedPreset::Realistic, FinishKind::Holo, true, true, false, true), f60);
+}
+
+#[test]
+fn drag_continuous_multi_step_no_drift_and_multimonitor() {
+    let mut drag = DragState::default();
+    let t0 = Instant::now();
+    drag.on_left_down_at((100, 200), (500, 400), t0);
+    assert!(drag.is_tracking());
+
+    let mut t = t0;
+    let mut last_win = (500, 400);
+    // 25 continuous steps: steady move, reversal, and negative multi-monitor target (-300, -150).
+    for i in 1..=25 {
+        t += Duration::from_millis(8);
+        let cursor = if i <= 10 {
+            (100 + i * 20, 200 + i * 10)
+        } else if i <= 18 {
+            let k = i - 10;
+            (300 - k * 35, 300 - k * 25)
+        } else {
+            let k = i - 18;
+            // Final step hits cursor=(-700, -350) -> window=(-300, -150)
+            (20 - k * 103 + if k == 7 { 1 } else { 0 }, 100 - k * 64 - if k == 7 { 2 } else { 0 })
+        };
+        let expected = (500 + (cursor.0 - 100), 400 + (cursor.1 - 200));
+        let (win_pos, (ax, ay)) = drag.step_with_cursor(cursor, t).expect("expected drag step");
+        assert_eq!(win_pos, expected, "step {i} drifted");
+        assert!(ax >= -3.5 && ax <= 3.5 && ay >= -3.5 && ay <= 3.5, "unclamped impulse ({ax}, {ay})");
+        last_win = win_pos;
+    }
+    assert_eq!(last_win, (-300, -150));
+    let end = drag.on_left_up();
+    assert!(end.was_drag);
+    assert_eq!(end.final_pos, Some((-300, -150)));
+    assert!(!drag.is_tracking());
+}
+
+#[test]
+fn drag_single_click_under_threshold_never_marks_drag() {
+    let mut drag = DragState::default();
+    let t0 = Instant::now();
+    drag.on_left_down_at((200, 200), (600, 500), t0);
+    assert!(drag.step_with_cursor((202, 202), t0 + Duration::from_millis(10)).is_none()); // hypot 2.83 <= 4
+    assert!(drag.step_with_cursor((204, 200), t0 + Duration::from_millis(20)).is_none()); // hypot 4.00 <= 4
+    let end = drag.on_left_up();
+    assert!(!end.was_drag);
+    assert_eq!(end.final_pos, None);
+    assert!(!drag.is_tracking());
+}
+
+#[test]
+fn drag_cancel_stops_tracking_and_suppresses_trailing_click() {
+    let mut drag = DragState::default();
+    let t0 = Instant::now();
+    drag.on_left_down_at((100, 100), (300, 300), t0);
+    let step = drag.step_with_cursor((120, 115), t0 + Duration::from_millis(10));
+    assert_eq!(step.map(|(p, _)| p), Some((320, 315)));
+
+    let cancelled = drag.cancel(None, false);
+    assert!(cancelled.was_drag);
+    assert_eq!(cancelled.final_pos, Some((320, 315)));
+    assert!(!drag.is_tracking());
+
+    // Trailing WM_LBUTTONUP must neither fire a ghost click nor return final_pos to re-save widget.json.
+    let trailing = drag.on_left_up();
+    assert!(trailing.was_drag);
+    assert_eq!(trailing.final_pos, None);
+
+    // Next press cleanly resets state.
+    drag.on_left_down_at((50, 50), (400, 400), t0 + Duration::from_millis(50));
+    let click_end = drag.on_left_up();
+    assert!(!click_end.was_drag);
+    assert_eq!(click_end.final_pos, None);
+}

@@ -30,10 +30,23 @@ fn eval_base_vinyl(lp: vec2<f32>, r: f32) -> vec3<f32> {
     let warm_tone = mix(deep_wax, u.base_tint.rgb * 0.52, warp * 0.45);
     return mix(deep_wax, warm_tone, smoothstep(0.05, 0.65, ring_t));
   }
-  // Holo velvet midnight base
-  let velvet = mix(vec3<f32>(0.042, 0.040, 0.055), u.base_tint.rgb * 0.44, 0.62);
-  let nebula = smoothstep(0.32, 0.78, warp);
-  return mix(velvet, u.swirl_accent.rgb * 0.26 + u.base_tint.rgb * 0.34, nebula * 0.52);
+  if (u.finish_id == 1) {
+    // Translucent smoked PVC backing for liquid-filled record (1:1 port of bake.ts)
+    let cavity = mix(u.base_tint.rgb * 0.24, u.base_tint.rgb * 0.46, warp * 0.72);
+    let inner_rim = smoothstep(0.0, 0.07, ring_t);
+    let outer_rim = 1.0 - smoothstep(0.92, 1.0, ring_t);
+    let clear_glass = inner_rim * outer_rim;
+    return mix(u.base_tint.rgb * 0.58 + u.rim_highlight.rgb * 0.08, cavity, clear_glass);
+  }
+  if (u.finish_id == 2) {
+    let velvet = mix(vec3<f32>(0.042, 0.040, 0.055), u.base_tint.rgb * 0.44, 0.62);
+    let nebula = smoothstep(0.32, 0.78, warp);
+    return mix(velvet, u.swirl_accent.rgb * 0.26 + u.base_tint.rgb * 0.34, nebula * 0.52);
+  }
+  // Finish 3: Pearl nacreous warm silk base
+  let silk = fbm4(lp * 2.6 + vec2<f32>(warp * 2.1, -warp * 1.6));
+  let base_p = mix(u.base_tint.rgb * 0.72, u.rim_highlight.rgb * 0.82, smoothstep(0.28, 0.78, silk));
+  return mix(base_p, u.swirl_accent.rgb * 0.76, smoothstep(0.42, 0.85, warp) * 0.38);
 }
 
 fn eval_platter_rim(r: f32, a: f32) -> vec3<f32> {
@@ -110,7 +123,7 @@ fn fs_main(in: VsOut) -> BakeOut {
 
       let micro_scr = smoothstep(0.994, 0.999, hash11(floor(a * 420.0 + r * 3.0))) * in_groove;
       col = col + vec3<f32>(0.025) * micro_scr;
-      extra = micro_scr;
+      extra = select(micro_scr, fbm4(lp * 3.4 + vec2<f32>(0.6, 1.1)), u.finish_id == 3);
 
       let outer_lip = smoothstep(DISC_R - 0.028, DISC_R - 0.002, r);
       ao = ao * (1.0 - 0.24 * outer_lip);

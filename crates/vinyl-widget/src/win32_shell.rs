@@ -25,22 +25,29 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, TrackPopupMenuEx, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT, MF_CHECKED,
     MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_APP, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    WM_APP, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
     WS_EX_TRANSPARENT,
 };
 
-use crate::config::{FinishKind, SpeedPreset};
+use crate::config::{FinishKind, PlinthKind, SpeedPreset};
 use crate::physics::hit_test_ndc;
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 pub const WM_MENU_ACTION: u32 = WM_APP + 2;
+pub const WM_CAPTURE_LOST: u32 = WM_APP + 3;
 
 // Menu command IDs
 pub const CMD_PLAY_PAUSE: usize = 101;
 pub const CMD_PREV: usize = 102;
 pub const CMD_NEXT: usize = 103;
 pub const CMD_FINISH_CLASSIC: usize = 201;
-pub const CMD_FINISH_HOLO: usize = 202;
+pub const CMD_FINISH_LIQUID: usize = 202;
+pub const CMD_FINISH_HOLO: usize = 203;
+pub const CMD_FINISH_PEARL: usize = 204;
+pub const CMD_PLINTH_NONE: usize = 251;
+pub const CMD_PLINTH_ALUMINUM: usize = 252;
+pub const CMD_PLINTH_WALNUT: usize = 253;
+pub const CMD_PLINTH_ACRYLIC: usize = 254;
 pub const CMD_SPEED_6: usize = 301;
 pub const CMD_SPEED_12: usize = 302;
 pub const CMD_SPEED_33: usize = 303;
@@ -55,10 +62,12 @@ pub const CMD_QUIT: usize = 599;
 // Shared atomic snapshot read safely inside WM_NCHITTEST subclass callback
 static ARM_ANGLE_BITS: AtomicU32 = AtomicU32::new(0);
 static CLICK_THROUGH_LOCKED: AtomicBool = AtomicBool::new(false);
+static HAS_PLINTH: AtomicBool = AtomicBool::new(false);
 
-pub fn set_hit_test_state(arm_angle: f32, locked: bool) {
+pub fn set_hit_test_state(arm_angle: f32, locked: bool, has_plinth: bool) {
     ARM_ANGLE_BITS.store(arm_angle.to_bits(), Ordering::Relaxed);
     CLICK_THROUGH_LOCKED.store(locked, Ordering::Relaxed);
+    HAS_PLINTH.store(has_plinth, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy)]
@@ -69,6 +78,7 @@ pub struct MenuState {
     pub can_prev: bool,
     pub can_next: bool,
     pub finish: FinishKind,
+    pub plinth: PlinthKind,
     pub speed: SpeedPreset,
     pub size_logical: u32,
     pub always_on_top: bool,
@@ -189,6 +199,7 @@ pub fn show_context_menu(hwnd: HWND) {
             can_prev: false,
             can_next: false,
             finish: FinishKind::Holo,
+            plinth: PlinthKind::None,
             speed: SpeedPreset::Ambient,
             size_logical: 260,
             always_on_top: true,
@@ -207,13 +218,30 @@ pub fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, next_flags, CMD_NEXT, w!("Next Track"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
-        // Finish submenu
+        // Finish submenu (4 materials)
         if let Ok(sub) = CreatePopupMenu() {
             let fc = if st.finish == FinishKind::Classic { MF_CHECKED } else { MF_UNCHECKED };
+            let fl = if st.finish == FinishKind::Liquid { MF_CHECKED } else { MF_UNCHECKED };
             let fh = if st.finish == FinishKind::Holo { MF_CHECKED } else { MF_UNCHECKED };
+            let fp = if st.finish == FinishKind::Pearl { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(sub, MF_STRING | fc, CMD_FINISH_CLASSIC, w!("Classic"));
+            let _ = AppendMenuW(sub, MF_STRING | fl, CMD_FINISH_LIQUID, w!("Liquid (R16F)"));
             let _ = AppendMenuW(sub, MF_STRING | fh, CMD_FINISH_HOLO, w!("Holo"));
+            let _ = AppendMenuW(sub, MF_STRING | fp, CMD_FINISH_PEARL, w!("Pearl"));
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Finish"));
+        }
+
+        // Plinth submenu (naked + 3 hardware skins)
+        if let Ok(sub) = CreatePopupMenu() {
+            let pn = if st.plinth == PlinthKind::None { MF_CHECKED } else { MF_UNCHECKED };
+            let pa = if st.plinth == PlinthKind::Aluminum { MF_CHECKED } else { MF_UNCHECKED };
+            let pw = if st.plinth == PlinthKind::Walnut { MF_CHECKED } else { MF_UNCHECKED };
+            let pk = if st.plinth == PlinthKind::Acrylic { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(sub, MF_STRING | pn, CMD_PLINTH_NONE, w!("None (Naked)"));
+            let _ = AppendMenuW(sub, MF_STRING | pa, CMD_PLINTH_ALUMINUM, w!("Aluminum"));
+            let _ = AppendMenuW(sub, MF_STRING | pw, CMD_PLINTH_WALNUT, w!("Walnut"));
+            let _ = AppendMenuW(sub, MF_STRING | pk, CMD_PLINTH_ACRYLIC, w!("Acrylic (Smoked)"));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Plinth"));
         }
 
         // Visual Speed submenu
@@ -290,11 +318,20 @@ extern "system" fn widget_subclass_proc(
                 let nx = ((sx - rc.left) as f32 / w) * 2.0 - 1.0;
                 let ny = 1.0 - ((sy - rc.top) as f32 / h) * 2.0;
                 let ang = f32::from_bits(ARM_ANGLE_BITS.load(Ordering::Relaxed));
+                let has_plinth = HAS_PLINTH.load(Ordering::Relaxed);
                 // Return HTCLIENT (NOT HTCAPTION) so double-click & right-click stay intact!
-                if hit_test_ndc(nx, ny, ang) {
+                if hit_test_ndc(nx, ny, ang, has_plinth) {
                     return LRESULT(HTCLIENT as isize);
                 }
                 return LRESULT(HTTRANSPARENT as isize);
+            }
+        }
+        WM_CAPTURECHANGED => {
+            // Match winit's guard: ignore self-retention when SetCapture targets this same HWND.
+            if lparam.0 != hwnd.0 as isize {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_CAPTURE_LOST, WPARAM(0), LPARAM(0));
+                }
             }
         }
         WM_SETTINGCHANGE => {

@@ -8,7 +8,7 @@ struct VsOut {
 @vertex
 fn vs_main(@location(0) pos: vec2<f32>) -> VsOut {
   var out: VsOut;
-  out.pos = vec4<f32>(pos, 0.0, 1.0);
+  out.pos = vec4<f32>(pos * u.plinth_scale, 0.0, 1.0);
   out.ndc = pos;
   return out;
 }
@@ -47,6 +47,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (u.has_plinth > 0.5) {
     d_ao_base = min(d_ao_base, length(p - ao_off - ANTI_SKATE_POS) - ANTI_SKATE_R);
     d_ao_base = min(d_ao_base, length(p - ao_off - CUE_BASE_POS) - 0.019);
+    let cue_ang_sh = mix(-0.42, 0.22, u.lift_height);
+    let cue_end_sh = CUE_BASE_POS + vec2<f32>(cos(cue_ang_sh), sin(cue_ang_sh)) * 0.044;
+    d_ao_base = min(d_ao_base, sd_segment(p - ao_off, CUE_BASE_POS, cue_end_sh) - 0.006);
     d_ao_base = min(d_ao_base, length(p - ao_off - REST_POS) - 0.024);
   }
   let ao_a = (1.0 - smoothstep(-0.004, 0.017, d_ao_base)) * 0.56;
@@ -83,7 +86,89 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   var acc = vec4<f32>(0.0, 0.0, 0.0, shadow_a);
   let matte_grain = (hash12(in.pos.xy) - 0.5) * 0.022;
 
-  // Stage 2A naked widget keeps u.has_plinth = 0.0 -> anti-skate / cueing lever / U-cradle rest strictly hidden!
+  // --- Plinth Secondary Hardware (visible strictly when u.has_plinth > 0.5) ---
+  if (u.has_plinth > 0.5) {
+    let park_ang = -0.165;
+    let p_dir = vec2<f32>(-sin(park_ang), -cos(park_ang));
+    let p_perp = vec2<f32>(-p_dir.y, p_dir.x);
+    let r_loc = vec2<f32>(dot(p - REST_POS, p_dir), dot(p - REST_POS, p_perp));
+    let d_rest_base = length(r_loc) - 0.022;
+    let d_prongs = sd_round_box(vec2<f32>(r_loc.x, abs(r_loc.y) - 0.0185), vec2<f32>(0.0115, 0.0056), 0.0024);
+    let d_clasp = sd_round_box(r_loc - vec2<f32>(0.004, 0.0225), vec2<f32>(0.0045, 0.0032), 0.0014);
+    let d_rest = min(min(d_rest_base, d_prongs), d_clasp);
+    if (d_rest < 0.005) {
+      let a = 1.0 - smoothstep(-0.002, 0.002, d_rest);
+      let rel = r_loc / 0.022;
+      let lit = 0.5 + 0.5 * dot(p - REST_POS, key_xy) / 0.024;
+      var rc = mix(vec3<f32>(0.055, 0.058, 0.066), vec3<f32>(0.20, 0.21, 0.24), clamp(lit, 0.0, 1.0)) + matte_grain;
+      let trough = (1.0 - smoothstep(0.010, 0.0135, abs(r_loc.y))) *
+                   (1.0 - smoothstep(0.012, 0.018, abs(r_loc.x)));
+      rc = mix(rc, vec3<f32>(0.022, 0.024, 0.029) + matte_grain * 0.5, trough * 0.92);
+      let prong_mask = 1.0 - smoothstep(-0.0012, 0.0018, min(d_prongs, d_clasp));
+      var pc = mix(vec3<f32>(0.14, 0.15, 0.17), vec3<f32>(0.56, 0.58, 0.62), clamp(0.35 + 0.65 * (0.5 - r_loc.y * 18.0), 0.0, 1.0));
+      let bp = (abs(r_loc.y) - 0.0155) / 0.0032;
+      let bevel_p = exp(-bp * bp) * (1.0 - smoothstep(0.010, 0.014, abs(r_loc.x)));
+      pc = pc + vec3<f32>(0.26) * bevel_p * max(0.2, 0.6 - r_loc.y * 14.0);
+      rc = mix(rc, pc, prong_mask * 0.92);
+      rc = rc + vec3<f32>(0.75, 0.80, 0.88) * smoothstep(-0.005, -0.001, d_rest) * 0.09;
+      let ring = smoothstep(0.78, 0.94, length(rel));
+      rc = rc + vec3<f32>(0.10) * ring * max(0.0, dot(normalize(p - REST_POS + vec2<f32>(1e-5)), key_xy));
+      acc = vec4<f32>(rc * a, a) + acc * (1.0 - a);
+    }
+
+    let d_as = length(p - ANTI_SKATE_POS) - ANTI_SKATE_R;
+    if (d_as < 0.005) {
+      let a = 1.0 - smoothstep(-0.002, 0.002, d_as);
+      let rel = p - ANTI_SKATE_POS;
+      let rn = length(rel) / ANTI_SKATE_R;
+      let ang = atan2(rel.y, rel.x);
+      let lit = 0.5 + 0.5 * dot(normalize(rel + vec2<f32>(1e-5)), key_xy);
+      let knurl = 0.90 + 0.10 * sin(ang * 28.0) * smoothstep(0.76, 0.84, rn);
+      var as_col = mix(vec3<f32>(0.075, 0.078, 0.088), vec3<f32>(0.32, 0.34, 0.38), lit) * knurl + matte_grain;
+      let face = 1.0 - smoothstep(0.68, 0.74, rn);
+      as_col = mix(as_col, mix(vec3<f32>(0.10, 0.105, 0.118), vec3<f32>(0.26, 0.27, 0.31), lit) + matte_grain, face);
+      let tick_ang = fract((ang + 2.356) / (TAU / 12.0));
+      let tick = (1.0 - smoothstep(0.05, 0.12, abs(tick_ang - 0.5))) *
+                 smoothstep(0.46, 0.50, rn) * (1.0 - smoothstep(0.64, 0.68, rn)) *
+                 step(-1.4, sin(ang - 0.3));
+      as_col = mix(as_col, vec3<f32>(0.86, 0.86, 0.82), tick * 0.78);
+      let ptr_pos = vec2<f32>(-0.42, 0.32) * ANTI_SKATE_R;
+      let ptr_dot = 1.0 - smoothstep(0.0025, 0.0055, length(rel - ptr_pos));
+      as_col = mix(as_col, vec3<f32>(0.92, 0.62, 0.34), ptr_dot);
+      let rim = smoothstep(0.88, 0.97, rn);
+      as_col = as_col + vec3<f32>(0.28) * rim * max(0.0, dot(normalize(rel + vec2<f32>(1e-5)), key_xy));
+      acc = vec4<f32>(as_col * a, a) + acc * (1.0 - a);
+    }
+
+    let d_cue_base = length(p - CUE_BASE_POS) - 0.017;
+    if (d_cue_base < 0.004) {
+      let a = 1.0 - smoothstep(-0.002, 0.002, d_cue_base);
+      let rel = (p - CUE_BASE_POS) / 0.017;
+      let lit = 0.5 + 0.5 * dot(rel, key_xy);
+      var cb = mix(vec3<f32>(0.075, 0.079, 0.090), vec3<f32>(0.32, 0.34, 0.38), lit) + matte_grain;
+      cb = cb + vec3<f32>(0.75, 0.80, 0.88) * smoothstep(-0.005, -0.001, d_cue_base) * 0.10;
+      acc = vec4<f32>(cb * a, a) + acc * (1.0 - a);
+    }
+    let cue_ang = mix(-0.42, 0.22, u.lift_height);
+    let c_dir = vec2<f32>(cos(cue_ang), sin(cue_ang));
+    let c_perp = vec2<f32>(-c_dir.y, c_dir.x);
+    let cue_end = CUE_BASE_POS + c_dir * 0.044;
+    let d_cue_arm = sd_segment(p, CUE_BASE_POS, cue_end) - 0.0044;
+    let pad_loc = vec2<f32>(dot(p - cue_end, c_dir), dot(p - cue_end, c_perp));
+    let d_cue_pad = sd_round_box(pad_loc, vec2<f32>(0.0105, 0.0062), 0.0038);
+    let d_cue = min(d_cue_arm, d_cue_pad);
+    if (d_cue < 0.004) {
+      let a = 1.0 - smoothstep(-0.002, 0.002, d_cue);
+      let c_cyl = clamp(dot(p - CUE_BASE_POS, c_perp) / 0.0044, -1.0, 1.0);
+      let cd = (c_cyl - 0.28) / 0.55;
+      let arm_col = mix(vec3<f32>(0.24, 0.25, 0.29), vec3<f32>(0.78, 0.80, 0.84), exp(-cd * cd));
+      let pad_lit = 0.5 + 0.5 * dot(normalize(p - cue_end + vec2<f32>(1e-5)), key_xy);
+      var pad_col = mix(vec3<f32>(0.055, 0.058, 0.066), vec3<f32>(0.20, 0.21, 0.24), pad_lit) + matte_grain;
+      pad_col = pad_col + vec3<f32>(0.75, 0.80, 0.88) * smoothstep(-0.0035, -0.0008, d_cue_pad) * 0.12;
+      let ca = select(arm_col, pad_col, d_cue_pad < d_cue_arm);
+      acc = vec4<f32>(ca * a, a) + acc * (1.0 - a);
+    }
+  }
 
   // 1. Machined Gimbal Housing Base
   let d_base = length(p - pivot) - GIMBAL_R;

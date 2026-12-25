@@ -4,6 +4,7 @@
 @group(0) @binding(3) var tex_groove: texture_2d<f32>;
 @group(0) @binding(4) var tex_cover: texture_2d<f32>;
 @group(0) @binding(5) var cover_samp: sampler;
+@group(0) @binding(6) var tex_fluid: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -13,7 +14,7 @@ struct VsOut {
 @vertex
 fn vs_main(@location(0) pos: vec2<f32>) -> VsOut {
   var out: VsOut;
-  out.pos = vec4<f32>(pos, 0.0, 1.0);
+  out.pos = vec4<f32>(pos * u.plinth_scale, 0.0, 1.0);
   out.ndc = pos;
   return out;
 }
@@ -22,7 +23,7 @@ fn vs_main(@location(0) pos: vec2<f32>) -> VsOut {
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let p = in.ndc;
   let r = length(p);
-  let dr = fwidth(r); // kept in uniform control flow
+  let dr = fwidth(r); // uniform control flow
   let inv_r = 1.0 / max(r, 1e-4);
   let dir2 = p * inv_r;
   let T2 = vec2<f32>(-dir2.y, dir2.x);
@@ -33,8 +34,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let local_p = vec2<f32>(c * p.x - s * p.y, s * p.x + c * p.y);
   let uv_rot = vec2<f32>(local_p.x * 0.5 + 0.5, 0.5 - local_p.y * 0.5);
 
-  var baked = textureSample(tex_albedo, samp, uv_rot);
-  let g_info = textureSample(tex_groove, samp, uv_rot);
+  // Center-label UV & gradients computed STRICTLY in uniform control flow (BEFORE branch!)
+  let uv_l = vec2<f32>(local_p.x / (LABEL_R * 2.0) + 0.5, 0.5 - local_p.y / (LABEL_R * 2.0));
+  let duv_dx = dpdx(uv_l);
+  let duv_dy = dpdy(uv_l);
+
+  // Outer platter/groove sample uses zero-bias trilinear `tex_albedo` (preserves strobe AA!)
+  /*__SAMPLE_BLOCK__*/
 
   let is_platter = smoothstep(DISC_R - 0.003, DISC_R + 0.004, r);
   if (is_platter > 0.05 && abs(u.visual_omega) > 2.0) {
@@ -84,7 +90,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let fill_cool = vec3<f32>(0.86, 0.92, 1.0);
   var col = base_col * mix(1.0, diff, in_groove_zone * 0.82 + is_platter * 0.45);
 
-/*__HOLO_BLOCK__*/
+  /*__FINISH_BLOCK__*/
 
   let spec_tint = mix(key_warm, u.rim_highlight.rgb, __RIM_MIX__);
   col = col + spec_tint * bow_core * in_groove_zone * __BOW_MUL__;
@@ -101,15 +107,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let disc_rim = smoothstep(DISC_R - 0.016, DISC_R - 0.003, r) * (1.0 - smoothstep(DISC_R - 0.003, DISC_R + 0.003, r));
   col = col + spec_tint * disc_rim * (0.22 + 0.34 * max(0.0, dot(rad_dir, L1)));
 
-  // Compute label UV & gradients in uniform control flow so hardware trilinear/aniso mipmaps work inside branch
-  let uv_l = vec2<f32>(local_p.x / (LABEL_R * 2.0) + 0.5, 0.5 - local_p.y / (LABEL_R * 2.0));
-  let duv_dx = dpdx(uv_l);
-  let duv_dy = dpdy(uv_l);
-
-  // Direct center label sampling with full mipmap chain (zero shimmer on 512->84px minification)
+  // Negative LOD bias (0.72x gradient) is STRICTLY isolated to the center label!
   if (r < LABEL_R + 0.005) {
     let lbl_mask = 1.0 - smoothstep(LABEL_R - 0.0025, LABEL_R + 0.0025, r);
-    let sharp_cover = textureSampleGrad(tex_cover, cover_samp, uv_l, duv_dx, duv_dy).rgb;
+    let sharp_cover = textureSampleGrad(tex_cover, cover_samp, uv_l, duv_dx * 0.72, duv_dy * 0.72).rgb;
     let paper = 0.96 + 0.04 * hash12(floor(local_p * 260.0));
     var lbl_col = sharp_cover * paper;
     let press_d = (r - PRESS_RING_R) / 0.0068;

@@ -10,16 +10,80 @@ pub const MIN_LOGICAL_SIZE: u32 = 160;
 pub const MAX_LOGICAL_SIZE: u32 = 520;
 pub const DEFAULT_LOGICAL_SIZE: u32 = 260;
 
+/// Scale factor applied to disc/tonearm geometry when seated on a physical plinth skin.
+/// Keeps outer rim, anti-skate dial, and natural bottom-right plinth shadow cleanly inside NDC [-1, 1].
+pub const PLINTH_SCENE_SCALE: f32 = 0.84;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FinishKind {
     Classic,
+    Liquid,
     Holo,
+    Pearl,
 }
 
 impl Default for FinishKind {
     fn default() -> Self {
         Self::Holo
+    }
+}
+
+impl FinishKind {
+    pub fn finish_id(self) -> i32 {
+        match self {
+            Self::Classic => 0,
+            Self::Liquid => 1,
+            Self::Holo => 2,
+            Self::Pearl => 3,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::Liquid => "liquid",
+            Self::Holo => "holo",
+            Self::Pearl => "pearl",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlinthKind {
+    None,
+    Aluminum,
+    Walnut,
+    Acrylic,
+}
+
+impl Default for PlinthKind {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl PlinthKind {
+    pub fn plinth_id(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Aluminum => 1,
+            Self::Walnut => 2,
+            Self::Acrylic => 3,
+        }
+    }
+
+    pub fn has_plinth(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    pub fn scene_scale(self) -> f32 {
+        if self.has_plinth() {
+            PLINTH_SCENE_SCALE
+        } else {
+            1.0
+        }
     }
 }
 
@@ -55,9 +119,11 @@ pub struct WidgetConfig {
     pub y: Option<i32>,
     pub size_logical: u32,
     pub finish: FinishKind,
+    pub plinth: PlinthKind,
     pub speed_preset: SpeedPreset,
     pub always_on_top: bool,
     pub click_through_locked: bool,
+    pub adaptive_30fps: bool,
     pub ignored_sources: Vec<String>,
 }
 
@@ -68,9 +134,11 @@ impl Default for WidgetConfig {
             y: None,
             size_logical: DEFAULT_LOGICAL_SIZE,
             finish: FinishKind::Holo,
+            plinth: PlinthKind::None,
             speed_preset: SpeedPreset::Ambient,
             always_on_top: true,
             click_through_locked: false,
+            adaptive_30fps: true,
             ignored_sources: Vec::new(),
         }
     }

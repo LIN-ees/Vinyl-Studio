@@ -1,11 +1,11 @@
-//! CLI parsing, headless render audit, live SMTC round-trip probe, and benchmark stage driver.
-//! Extracted verbatim from `main.rs` as part of Stage 2B-0 pure refactor (zero behavior change).
+//! CLI parsing, full 4-finish/3-plinth render audit, live SMTC+OKLab round-trip probe,
+//! and benchmark stage driver with frame-interval P50/P95/P99 jitter telemetry.
 
 use std::env;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crate::config::FinishKind;
+use crate::config::{FinishKind, PlinthKind};
 use crate::physics::angle_for_progress;
 use crate::renderer::VinylRenderer;
 use crate::smtc::{crop_cover_square_rgba, spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcSnapshot};
@@ -30,6 +30,8 @@ pub struct CliOpts {
     pub bench_phys_size: Option<u32>,
     pub bench_pos: Option<(i32, i32)>,
     pub bench_finish: Option<FinishKind>,
+    pub bench_plinth: Option<PlinthKind>,
+    pub bench_shake: bool,
     pub bench_spin60_sec: u64,
     pub bench_spin30_sec: u64,
     pub bench_idle_sec: u64,
@@ -45,6 +47,8 @@ pub fn parse_cli() -> CliOpts {
         bench_phys_size: None,
         bench_pos: None,
         bench_finish: None,
+        bench_plinth: None,
+        bench_shake: false,
         bench_spin60_sec: 20,
         bench_spin30_sec: 0,
         bench_idle_sec: 20,
@@ -58,6 +62,7 @@ pub fn parse_cli() -> CliOpts {
             "--dump-smtc-cover" => opts.dump_smtc_cover = it.next().map(PathBuf::from),
             "--bench-mode" => opts.bench_mode = true,
             "--cold-only" => opts.cold_only = true,
+            "--shake" => opts.bench_shake = true,
             "--phys-size" => opts.bench_phys_size = it.next().and_then(|v| v.parse().ok()),
             "--pos" => {
                 if let (Some(xs), Some(ys)) = (it.next(), it.next()) {
@@ -72,7 +77,18 @@ pub fn parse_cli() -> CliOpts {
             "--finish" => {
                 opts.bench_finish = match it.next().as_deref() {
                     Some("classic") => Some(FinishKind::Classic),
+                    Some("liquid") => Some(FinishKind::Liquid),
                     Some("holo") => Some(FinishKind::Holo),
+                    Some("pearl") => Some(FinishKind::Pearl),
+                    _ => None,
+                };
+            }
+            "--plinth" => {
+                opts.bench_plinth = match it.next().as_deref() {
+                    Some("none") => Some(PlinthKind::None),
+                    Some("aluminum") => Some(PlinthKind::Aluminum),
+                    Some("walnut") => Some(PlinthKind::Walnut),
+                    Some("acrylic") => Some(PlinthKind::Acrylic),
                     _ => None,
                 };
             }
@@ -100,6 +116,10 @@ pub struct BenchRunner {
     pub stage: BenchStage,
     stage_start: Instant,
     pub frames: u64,
+    stage_fluid_start: u64,
+    last_fluid_steps: u64,
+    last_draw: Option<Instant>,
+    frame_dts_ms: Vec<f32>,
 }
 
 impl BenchRunner {
@@ -108,6 +128,10 @@ impl BenchRunner {
             stage: BenchStage::Spin60,
             stage_start: now,
             frames: 0,
+            stage_fluid_start: 0,
+            last_fluid_steps: 0,
+            last_draw: None,
+            frame_dts_ms: Vec::with_capacity(2048),
         }
     }
 
@@ -115,15 +139,50 @@ impl BenchRunner {
         matches!(self.stage, BenchStage::Spin60 | BenchStage::Spin30)
     }
 
-    pub fn start_spin60(&mut self, now: Instant) {
+    pub fn start_spin60(&mut self, now: Instant, fluid_steps: u64) {
         self.stage = BenchStage::Spin60;
         self.stage_start = now;
         self.frames = 0;
+        self.stage_fluid_start = fluid_steps;
+        self.last_fluid_steps = fluid_steps;
+        self.last_draw = None;
+        self.frame_dts_ms.clear();
         emit("STAGE_START=spin60");
     }
 
-    pub fn record_frame(&mut self) {
+    pub fn record_frame(&mut self, now: Instant, fluid_steps: u64) {
         self.frames += 1;
+        self.last_fluid_steps = fluid_steps;
+        if self.is_spinning() {
+            if let Some(prev) = self.last_draw {
+                self.frame_dts_ms.push(now.duration_since(prev).as_secs_f32() * 1000.0);
+            }
+            self.last_draw = Some(now);
+        }
+    }
+
+    fn emit_fluid_steps(&mut self, label: &str) {
+        let delta = self.last_fluid_steps.saturating_sub(self.stage_fluid_start);
+        emit(&format!("FLUID_STEPS:{label}:{delta}"));
+        self.stage_fluid_start = self.last_fluid_steps;
+    }
+
+    fn emit_frame_stats(&mut self, label: &str) {
+        if self.frame_dts_ms.is_empty() {
+            return;
+        }
+        self.frame_dts_ms.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pct = |p: f32| -> f32 {
+            let idx = ((self.frame_dts_ms.len() - 1) as f32 * p).round() as usize;
+            self.frame_dts_ms[idx]
+        };
+        let p50 = pct(0.50);
+        let p95 = pct(0.95);
+        let p99 = pct(0.99);
+        let max = *self.frame_dts_ms.last().unwrap();
+        emit(&format!("FRAME_MS:{label}:p50={p50:.2}:p95={p95:.2}:p99={p99:.2}:max={max:.2}"));
+        self.frame_dts_ms.clear();
+        self.last_draw = None;
     }
 
     pub fn poll(
@@ -136,10 +195,25 @@ impl BenchRunner {
     ) -> BenchAction {
         match self.stage {
             BenchStage::Spin60 => {
+                if spin60_sec == 0 {
+                    self.stage_start = now;
+                    self.frames = 0;
+                    self.stage_fluid_start = self.last_fluid_steps;
+                    if spin30_sec > 0 {
+                        self.stage = BenchStage::Spin30;
+                        emit("STAGE_START=spin30");
+                        return BenchAction::WaitUntil(now);
+                    }
+                    self.stage = BenchStage::Idle;
+                    emit("STAGE_START=idle");
+                    return BenchAction::WaitUntil(now + Duration::from_secs(idle_sec));
+                }
                 let el = now.duration_since(self.stage_start);
                 if el >= Duration::from_secs(spin60_sec) {
                     let fps = self.frames as f64 / el.as_secs_f64();
                     emit(&format!("FPS:spin60:{fps:.2}:FRAMES={}", self.frames));
+                    self.emit_frame_stats("spin60");
+                    self.emit_fluid_steps("spin60");
                     emit("STAGE_END=spin60");
                     self.stage_start = now;
                     self.frames = 0;
@@ -163,6 +237,8 @@ impl BenchRunner {
                 if el >= Duration::from_secs(spin30_sec) {
                     let fps = self.frames as f64 / el.as_secs_f64();
                     emit(&format!("FPS:spin30:{fps:.2}:FRAMES={}", self.frames));
+                    self.emit_frame_stats("spin30");
+                    self.emit_fluid_steps("spin30");
                     emit("STAGE_END=spin30");
                     self.stage = BenchStage::Idle;
                     self.stage_start = now;
@@ -180,6 +256,7 @@ impl BenchRunner {
                 let el = now.duration_since(self.stage_start);
                 if el >= Duration::from_secs(idle_sec) {
                     emit(&format!("FPS:idle:0.00:FRAMES={}", self.frames));
+                    self.emit_fluid_steps("idle");
                     emit("STAGE_END=idle");
                     self.stage = BenchStage::Done;
                     BenchAction::Exit
@@ -193,17 +270,31 @@ impl BenchRunner {
 }
 
 pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>)) {
-    let mut r = VinylRenderer::new_headless(FinishKind::Classic, default_cover.0, &default_cover.1);
+    let pal = VinylRenderer::default_palette_for_cover(&default_cover.1, default_cover.0);
+    let mut r = VinylRenderer::new_headless(FinishKind::Classic, default_cover.0, &default_cover.1, pal);
     let arm_ang = angle_for_progress(0.34);
-    let c_path = dir.join("cut22a_wgpu_classic.png");
-    let h_path = dir.join("cut22a_wgpu_holo.png");
-    let (cc, ce, cm, cb) = r.render_audit_png(FinishKind::Classic, 0.42, arm_ang, 0.0, &c_path);
-    let (hc, he, hm, hb) = r.render_audit_png(FinishKind::Holo, 0.0, arm_ang, 0.0, &h_path);
-    emit(&format!(
-        "RENDER_AUDIT adapter={} classic_corners_ok={cc} classic_edges_ok={ce} classic_borders_max_alpha={cb} classic_center_ok={cm} holo_corners_ok={hc} holo_edges_ok={he} holo_borders_max_alpha={hb} holo_center_ok={hm}",
-        r.adapter_name
-    ));
-    if !cc || !ce || !cm || !hc || !he || !hm {
+    let cases = [
+        ("classic_naked", FinishKind::Classic, PlinthKind::None, 0.42f32),
+        ("liquid_naked", FinishKind::Liquid, PlinthKind::None, 0.18),
+        ("holo_naked", FinishKind::Holo, PlinthKind::None, 0.0),
+        ("pearl_naked", FinishKind::Pearl, PlinthKind::None, 0.25),
+        ("pearl_aluminum", FinishKind::Pearl, PlinthKind::Aluminum, 0.20),
+        ("liquid_walnut", FinishKind::Liquid, PlinthKind::Walnut, 0.12),
+        ("holo_acrylic", FinishKind::Holo, PlinthKind::Acrylic, 0.0),
+    ];
+    let mut all_ok = true;
+    for (name, fin, pl, th) in cases {
+        let path = dir.join(format!("cut22b_audit_{name}.png"));
+        let (c_ok, e_ok, m_ok, bmax) = r.render_audit_png(fin, pl, th, arm_ang, 0.0, &path);
+        emit(&format!(
+            "AUDIT_CASE name={name} corners_ok={c_ok} edges_ok={e_ok} borders_max_alpha={bmax} center_ok={m_ok}"
+        ));
+        if !c_ok || !e_ok || !m_ok {
+            all_ok = false;
+        }
+    }
+    emit(&format!("RENDER_AUDIT_2B adapter={} all_ok={all_ok}", r.adapter_name));
+    if !all_ok {
         std::process::exit(1);
     }
 }
@@ -229,11 +320,13 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
                     ));
                     initial_state = Some(s);
                 }
-                SmtcEvent::CoverRgba { size, rgba } => {
+                SmtcEvent::CoverRgba { size, rgba, palette } => {
                     emit(&format!(
-                        "[+{:.0}ms] COVER_RGBA size={size} bytes={}",
+                        "[+{:.0}ms] COVER_RGBA size={size} bytes={} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2})",
                         t0.elapsed().as_secs_f64() * 1000.0,
-                        rgba.len()
+                        rgba.len(),
+                        palette.base_tint[0], palette.base_tint[1], palette.base_tint[2],
+                        palette.swirl_accent[0], palette.swirl_accent[1], palette.swirl_accent[2],
                     ));
                     saw_cover = true;
                 }
@@ -245,7 +338,6 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
         }
     }
 
-    // Non-destructive bidirectional round-trip test: toggle -> wait state flip -> toggle back!
     if let Some(ref st) = initial_state {
         if st.has_session && st.can_toggle {
             let start_playing = st.is_playing;
@@ -290,6 +382,8 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
             if !restored {
                 emit("BIDIR_RESTORE ok=false (timeout 4s)");
             }
+        } else {
+            emit("SMTC_LIVE_STATUS=NO_ACTIVE_SESSION_DEGRADED");
         }
     }
     handle.send(SmtcCommand::Shutdown);

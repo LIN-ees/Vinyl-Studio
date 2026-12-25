@@ -1,8 +1,12 @@
-//! Lean DX12 DirectComposition renderer for Stage 2A (`Classic` & `Holo`, naked `has_plinth = 0.0`).
-//! - Uses `request_adapter(PowerPreference::LowPower)` and `wgpu::MemoryHints::MemoryUsage`.
-//! - Lazily compiles finish pipelines (only active finish compiles on startup).
-//! - Downscale-only cover texture with full CPU-generated 2x2 mipmap chain uploaded via `queue.write_texture`.
-//! - 512x512 4x SSAA MRT static bake, 96-gon disc, 64-gon shadow annulus, dynamic tonearm OBB.
+//! Lean DX12 DirectComposition renderer orchestrator (Stage 2B: 4 finishes, 3 plinths,
+//! lazy 160x160 R16Float fluid pass, 3-level alpha-weighted linear-light albedo mipmaps,
+//! OKLab palette-driven shading, non-sRGB swapchain + PreMultiplied alpha).
+
+mod audit;
+pub mod cover;
+mod fluid_pass;
+mod geometry;
+mod pipelines;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -12,14 +16,30 @@ use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
-use crate::config::FinishKind;
-mod geometry;
-
+use crate::config::{FinishKind, PlinthKind};
+use crate::palette::{extract_vinyl_palette, VinylPalette};
 use crate::physics::compute_tonearm_obb;
+use cover::{create_cover_texture_and_upload, upload_cover_mips};
+use fluid_pass::FluidPass;
 use geometry::{build_disc_mesh, build_shadow_annulus};
-use crate::shaders::{bake_wgsl, disc_wgsl, shadow_wgsl, tonearm_wgsl};
+use pipelines::{
+    compile_disc_pipeline, create_bake_pipeline, create_blit_mip_pipeline, create_disc_bgl,
+    create_plinth_pipeline, create_shadow_pipeline, create_tonearm_pipeline,
+    create_uniform_only_layout,
+};
+
+#[cfg(test)]
+pub use cover::generate_rgba_mip_chain;
 
 pub const BAKE_SIZE: u32 = 512;
+const FULLSCREEN_QUAD: [[f32; 2]; 6] = [
+    [-1.0, -1.0],
+    [1.0, -1.0],
+    [1.0, 1.0],
+    [-1.0, -1.0],
+    [1.0, 1.0],
+    [-1.0, 1.0],
+];
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -37,72 +57,10 @@ pub struct Uniforms {
     pub rim_highlight: [f32; 4],
     pub track_bands: [f32; 4],
     pub finish_id: i32,
-    pub _pad0: i32,
-    pub _pad1: i32,
-    pub _pad2: i32,
+    pub plinth_id: i32,
+    pub plinth_scale: f32,
+    pub is_playing: f32,
 }
-
-/// Generates a complete 2x2 box-filter RGBA8 mipmap chain down to 1x1 (`next = (cur / 2).max(1)`).
-pub fn generate_rgba_mip_chain(size: u32, level0: &[u8]) -> Vec<(u32, Vec<u8>)> {
-    let sz0 = size.max(1);
-    let expected = (sz0 as usize) * (sz0 as usize) * 4;
-    assert_eq!(level0.len(), expected, "level0 RGBA byte length mismatch");
-    let mut levels: Vec<(u32, Vec<u8>)> = Vec::with_capacity(10);
-    levels.push((sz0, level0.to_vec()));
-    let mut cur_sz = sz0;
-    while cur_sz > 1 {
-        let next_sz = (cur_sz / 2).max(1);
-        let prev = &levels.last().unwrap().1;
-        let mut next = vec![0u8; (next_sz as usize) * (next_sz as usize) * 4];
-        for ny in 0..next_sz {
-            let y0 = (ny * 2).min(cur_sz - 1) as usize;
-            let y1 = (ny * 2 + 1).min(cur_sz - 1) as usize;
-            for nx in 0..next_sz {
-                let x0 = (nx * 2).min(cur_sz - 1) as usize;
-                let x1 = (nx * 2 + 1).min(cur_sz - 1) as usize;
-                let stride = cur_sz as usize;
-                let i00 = (y0 * stride + x0) * 4;
-                let i10 = (y0 * stride + x1) * 4;
-                let i01 = (y1 * stride + x0) * 4;
-                let i11 = (y1 * stride + x1) * 4;
-                let dst = ((ny as usize) * (next_sz as usize) + (nx as usize)) * 4;
-                for c in 0..4 {
-                    let sum = prev[i00 + c] as u32
-                        + prev[i10 + c] as u32
-                        + prev[i01 + c] as u32
-                        + prev[i11 + c] as u32;
-                    next[dst + c] = ((sum + 2) / 4) as u8;
-                }
-            }
-        }
-        levels.push((next_sz, next));
-        cur_sz = next_sz;
-    }
-    levels
-}
-
-fn palette_for_finish(finish: FinishKind) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    match finish {
-        FinishKind::Classic => (
-            [0.18, 0.14, 0.18, 1.0],
-            [0.52, 0.24, 0.28, 1.0],
-            [0.88, 0.78, 0.72, 1.0],
-        ),
-        FinishKind::Holo => (
-            [0.125, 0.19, 0.345, 1.0],
-            [0.243, 0.447, 0.776, 1.0],
-            [0.66, 0.808, 0.973, 1.0],
-        ),
-    }
-}
-
-fn finish_shader_id(finish: FinishKind) -> i32 {
-    match finish {
-        FinishKind::Classic => 0,
-        FinishKind::Holo => 2,
-    }
-}
-
 
 pub struct StartupTiming {
     pub adapter_ms: f64,
@@ -115,8 +73,8 @@ pub struct VinylRenderer {
     surface: Option<wgpu::Surface<'static>>,
     config: Option<wgpu::SurfaceConfiguration>,
     target_format: wgpu::TextureFormat,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
 
     uniform_buf: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -126,6 +84,7 @@ pub struct VinylRenderer {
     cover_tex: wgpu::Texture,
     cover_view: wgpu::TextureView,
     baked_albedo_view: wgpu::TextureView,
+    baked_albedo_mips: [wgpu::TextureView; 3],
     baked_groove_view: wgpu::TextureView,
 
     disc_vbuf: wgpu::Buffer,
@@ -134,25 +93,31 @@ pub struct VinylRenderer {
     shadow_vbuf: wgpu::Buffer,
     shadow_ibuf: wgpu::Buffer,
     shadow_index_count: u32,
+    plinth_vbuf: wgpu::Buffer,
     arm_vbuf: wgpu::Buffer,
 
     bake_pipeline: wgpu::RenderPipeline,
     bake_bgl: wgpu::BindGroupLayout,
     bake_bg: wgpu::BindGroup,
 
+    blit_mip_pipeline: wgpu::RenderPipeline,
+    blit_mip_bgs: [wgpu::BindGroup; 2],
+
+    u_pl_layout: wgpu::PipelineLayout,
+    u_bg: wgpu::BindGroup,
     shadow_pipeline: wgpu::RenderPipeline,
-    shadow_bg: wgpu::BindGroup,
+    plinth_pipeline: Option<wgpu::RenderPipeline>,
+    tonearm_pipeline: wgpu::RenderPipeline,
 
     disc_bgl: wgpu::BindGroupLayout,
     disc_pl_layout: wgpu::PipelineLayout,
-    disc_bg: wgpu::BindGroup,
-    classic_pipeline: Option<wgpu::RenderPipeline>,
-    holo_pipeline: Option<wgpu::RenderPipeline>,
+    disc_bgs: [wgpu::BindGroup; 2],
+    disc_pipelines: [Option<wgpu::RenderPipeline>; 4],
 
-    tonearm_pipeline: wgpu::RenderPipeline,
-    tonearm_bg: wgpu::BindGroup,
+    fluid_pass: FluidPass,
 
     pub active_finish: FinishKind,
+    pub active_plinth: PlinthKind,
     pub surface_format: wgpu::TextureFormat,
     pub alpha_mode: wgpu::CompositeAlphaMode,
     pub timing: StartupTiming,
@@ -166,8 +131,10 @@ impl VinylRenderer {
         phys_w: u32,
         phys_h: u32,
         initial_finish: FinishKind,
+        initial_plinth: PlinthKind,
         initial_cover_size: u32,
         initial_cover_rgba: &[u8],
+        initial_palette: VinylPalette,
     ) -> Self {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -182,7 +149,6 @@ impl VinylRenderer {
         });
         let surface = instance.create_surface(window).expect("create_surface");
 
-        // Request LowPower directly instead of enumerate_adapters -> avoids waking sleeping RTX 4060!
         let t_adp = Instant::now();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
@@ -201,8 +167,6 @@ impl VinylRenderer {
         } else {
             caps.alpha_modes[0]
         };
-        // CRITICAL: Shaders output sRGB-encoded colors ported from WebGL2.
-        // Pick a non-sRGB swapchain format to prevent hardware double-Gamma washout!
         let target_format = caps
             .formats
             .iter()
@@ -210,24 +174,23 @@ impl VinylRenderer {
             .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
             .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
             .expect("non-sRGB DX12 surface format");
-        assert!(
-            !target_format.is_srgb(),
-            "surface format must be non-sRGB, got {target_format:?}"
-        );
+        assert!(!target_format.is_srgb(), "surface format must be non-sRGB, got {target_format:?}");
         assert_eq!(
             alpha_mode,
             wgpu::CompositeAlphaMode::PreMultiplied,
-            "DirectComposition requires PreMultiplied alpha, got {alpha_mode:?} (available: {:?})",
-            caps.alpha_modes
+            "DirectComposition requires PreMultiplied alpha, got {alpha_mode:?}"
         );
+
         let mut r = Self::init_core(
             adapter,
             Some(surface),
             target_format,
             Some((phys_w.max(1), phys_h.max(1), alpha_mode)),
             initial_finish,
+            initial_plinth,
             initial_cover_size,
             initial_cover_rgba,
+            initial_palette,
             adapter_ms,
         );
         r.update_obb(r.uniforms.arm_angle, r.uniforms.lift_height);
@@ -238,6 +201,7 @@ impl VinylRenderer {
         initial_finish: FinishKind,
         initial_cover_size: u32,
         initial_cover_rgba: &[u8],
+        initial_palette: VinylPalette,
     ) -> Self {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
@@ -257,8 +221,10 @@ impl VinylRenderer {
             wgpu::TextureFormat::Rgba8Unorm,
             None,
             initial_finish,
+            PlinthKind::None,
             initial_cover_size,
             initial_cover_rgba,
+            initial_palette,
             adapter_ms,
         )
     }
@@ -270,8 +236,10 @@ impl VinylRenderer {
         target_format: wgpu::TextureFormat,
         surf_cfg: Option<(u32, u32, wgpu::CompositeAlphaMode)>,
         initial_finish: FinishKind,
+        initial_plinth: PlinthKind,
         initial_cover_size: u32,
         initial_cover_rgba: &[u8],
+        initial_palette: VinylPalette,
         adapter_ms: f64,
     ) -> Self {
         let adapter_name = adapter.get_info().name;
@@ -301,7 +269,6 @@ impl VinylRenderer {
             None
         };
 
-        let (base_tint, swirl_accent, rim_highlight) = palette_for_finish(initial_finish);
         let uniforms = Uniforms {
             theta: 0.0,
             visual_omega: 0.0,
@@ -310,15 +277,15 @@ impl VinylRenderer {
             tilt_x: 0.0,
             tilt_y: 0.0,
             time: 0.0,
-            has_plinth: 0.0, // Stage 2A naked widget strictly hides base hardware
-            base_tint,
-            swirl_accent,
-            rim_highlight,
+            has_plinth: if initial_plinth.has_plinth() { 1.0 } else { 0.0 },
+            base_tint: initial_palette.base_vec4(),
+            swirl_accent: initial_palette.swirl_vec4(),
+            rim_highlight: initial_palette.rim_vec4(),
             track_bands: [0.24, 0.44, 0.63, 0.81],
-            finish_id: finish_shader_id(initial_finish),
-            _pad0: 0,
-            _pad1: 0,
-            _pad2: 0,
+            finish_id: initial_finish.finish_id(),
+            plinth_id: initial_plinth.plinth_id(),
+            plinth_scale: initial_plinth.scene_scale(),
+            is_playing: 0.0,
         };
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vinyl-uniforms"),
@@ -327,9 +294,10 @@ impl VinylRenderer {
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("albedo-trilinear"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::FilterMode::Linear,
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
@@ -346,30 +314,40 @@ impl VinylRenderer {
         });
 
         let (cover_tex, cover_view) =
-            Self::create_cover_texture_and_upload(&device, &queue, initial_cover_size, initial_cover_rgba);
+            create_cover_texture_and_upload(&device, &queue, initial_cover_size, initial_cover_rgba);
 
-        fn mrt_desc(label: &str) -> wgpu::TextureDescriptor<'_> {
-            wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: BAKE_SIZE,
-                    height: BAKE_SIZE,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            }
-        }
-        let baked_albedo_tex = device.create_texture(&mrt_desc("baked-albedo"));
-        let baked_groove_tex = device.create_texture(&mrt_desc("baked-groove"));
-        let baked_albedo_view = baked_albedo_tex.create_view(&Default::default());
-        let baked_groove_view = baked_groove_tex.create_view(&Default::default());
+        let albedo_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("baked-albedo"),
+            size: wgpu::Extent3d { width: BAKE_SIZE, height: BAKE_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 3,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let baked_albedo_view = albedo_tex.create_view(&Default::default());
+        let mip_view = |lv: u32| {
+            albedo_tex.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: lv,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let baked_albedo_mips = [mip_view(0), mip_view(1), mip_view(2)];
 
-        // Tight clipped geometry
+        let groove_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("baked-groove"),
+            size: wgpu::Extent3d { width: BAKE_SIZE, height: BAKE_SIZE, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let baked_groove_view = groove_tex.create_view(&Default::default());
+
         let (dv, di) = build_disc_mesh(96);
         let disc_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("disc-vb"),
@@ -392,281 +370,65 @@ impl VinylRenderer {
             contents: bytemuck::cast_slice(&si),
             usage: wgpu::BufferUsages::INDEX,
         });
-        let arm_init = compute_tonearm_obb(uniforms.arm_angle, uniforms.lift_height);
+        let plinth_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("plinth-vb"),
+            contents: bytemuck::cast_slice(&FULLSCREEN_QUAD),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let arm_init = compute_tonearm_obb(uniforms.arm_angle, uniforms.lift_height, initial_plinth.has_plinth());
         let arm_vbuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("arm-vb"),
             contents: bytemuck::cast_slice(&arm_init),
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
 
-        let pos2_layout = [wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        }];
-
+        let mut fluid_pass = FluidPass::new(&device, &queue);
         let t_pipe = Instant::now();
-        // Bake MRT pipeline
-        let bake_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bake-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let bake_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("bake-bg"),
-            layout: &bake_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&cover_view) },
-            ],
-        });
-        let bake_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("bake-pl-layout"),
-            bind_group_layouts: &[&bake_bgl],
-            push_constant_ranges: &[],
-        });
-        let bake_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bake-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(bake_wgsl().into()),
-        });
-        let bake_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("bake-pipeline"),
-            layout: Some(&bake_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &bake_sm,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &bake_sm,
-                entry_point: Some("fs_main"),
-                targets: &[
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                    Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    }),
-                ],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
+        let (bake_bgl, bake_pipeline) = create_bake_pipeline(&device);
+        let bake_bg = Self::make_bake_bg(&device, &bake_bgl, &uniform_buf, &sampler, &cover_view);
 
-        // Shadow & Tonearm shared uniform-only BGL
-        let u_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("u-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
+        let (blit_bgl, blit_mip_pipeline) = create_blit_mip_pipeline(&device);
+        let mk_blit_bg = |view: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("blit-mip-bg"),
+                layout: &blit_bgl,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }],
+            })
+        };
+        let blit_mip_bgs = [mk_blit_bg(&baked_albedo_mips[0]), mk_blit_bg(&baked_albedo_mips[1])];
+
+        let (u_bgl, u_pl_layout) = create_uniform_only_layout(&device);
         let u_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("u-bg"),
             layout: &u_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
         });
-        let u_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("u-pl-layout"),
-            bind_group_layouts: &[&u_bgl],
-            push_constant_ranges: &[],
-        });
+        let shadow_pipeline = create_shadow_pipeline(&device, &u_pl_layout, target_format);
+        let plinth_pipeline = if initial_plinth.has_plinth() {
+            Some(create_plinth_pipeline(&device, &u_pl_layout, target_format))
+        } else {
+            None
+        };
+        let tonearm_pipeline = create_tonearm_pipeline(&device, &u_pl_layout, target_format);
 
-        let sh_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shadow-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(shadow_wgsl().into()),
-        });
-        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow-pl"),
-            layout: Some(&u_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &sh_sm,
-                entry_point: Some("vs_main"),
-                buffers: &pos2_layout,
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &sh_sm,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
-
-        let arm_sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("tonearm-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(tonearm_wgsl().into()),
-        });
-        let tonearm_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tonearm-pl"),
-            layout: Some(&u_pl_layout),
-            vertex: wgpu::VertexState {
-                module: &arm_sm,
-                entry_point: Some("vs_main"),
-                buffers: &pos2_layout,
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &arm_sm,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
-        });
-
-        // Disc BGL (lazy finish compilation!)
-        let disc_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("disc-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let disc_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("disc-bg"),
-            layout: &disc_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&baked_albedo_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&baked_groove_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&cover_view) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&cover_sampler) },
-            ],
-        });
-        let disc_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("disc-pl-layout"),
-            bind_group_layouts: &[&disc_bgl],
-            push_constant_ranges: &[],
-        });
-
-        let mut classic_pipeline = None;
-        let mut holo_pipeline = None;
-        match initial_finish {
-            FinishKind::Classic => {
-                classic_pipeline = Some(Self::compile_disc_pipeline(&device, &disc_pl_layout, target_format, false));
-            }
-            FinishKind::Holo => {
-                holo_pipeline = Some(Self::compile_disc_pipeline(&device, &disc_pl_layout, target_format, true));
-            }
+        let (disc_bgl, disc_pl_layout) = create_disc_bgl(&device);
+        if initial_finish == FinishKind::Liquid {
+            fluid_pass.ensure_initialized(&device, &queue, &sampler);
         }
+        let disc_bgs = Self::make_disc_bgs(
+            &device,
+            &disc_bgl,
+            &uniform_buf,
+            &sampler,
+            &baked_albedo_view,
+            &baked_groove_view,
+            &cover_view,
+            &cover_sampler,
+            &fluid_pass,
+        );
+        let mut disc_pipelines: [Option<wgpu::RenderPipeline>; 4] = [None, None, None, None];
+        disc_pipelines[initial_finish.finish_id() as usize] =
+            Some(compile_disc_pipeline(&device, &disc_pl_layout, target_format, initial_finish));
         let pipeline_ms = t_pipe.elapsed().as_secs_f64() * 1000.0;
 
         let mut this = Self {
@@ -682,6 +444,7 @@ impl VinylRenderer {
             cover_tex,
             cover_view,
             baked_albedo_view,
+            baked_albedo_mips,
             baked_groove_view,
             disc_vbuf,
             disc_ibuf,
@@ -689,84 +452,102 @@ impl VinylRenderer {
             shadow_vbuf,
             shadow_ibuf,
             shadow_index_count: si.len() as u32,
+            plinth_vbuf,
             arm_vbuf,
             bake_pipeline,
             bake_bgl,
             bake_bg,
+            blit_mip_pipeline,
+            blit_mip_bgs,
+            u_pl_layout,
+            u_bg,
             shadow_pipeline,
-            shadow_bg: u_bg.clone(),
+            plinth_pipeline,
+            tonearm_pipeline,
             disc_bgl,
             disc_pl_layout,
-            disc_bg,
-            classic_pipeline,
-            holo_pipeline,
-            tonearm_pipeline,
-            tonearm_bg: u_bg,
+            disc_bgs,
+            disc_pipelines,
+            fluid_pass,
             active_finish: initial_finish,
+            active_plinth: initial_plinth,
             surface_format: target_format,
-            alpha_mode: surf_cfg
-                .map(|(_, _, a)| a)
-                .unwrap_or(wgpu::CompositeAlphaMode::PreMultiplied),
-            timing: StartupTiming {
-                adapter_ms,
-                device_ms,
-                pipeline_ms,
-                bake_ms: 0.0,
-            },
+            alpha_mode: surf_cfg.map(|(_, _, a)| a).unwrap_or(wgpu::CompositeAlphaMode::PreMultiplied),
+            timing: StartupTiming { adapter_ms, device_ms, pipeline_ms, bake_ms: 0.0 },
             adapter_name,
             uniforms,
         };
         let t_bake = Instant::now();
         this.bake_static();
         this.timing.bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
-        let _ = (&this.sampler, &this.bake_bgl, &this.disc_bgl, &this.cover_view);
         this
     }
 
-    fn compile_disc_pipeline(
+    fn make_bake_bg(
         device: &wgpu::Device,
-        pl_layout: &wgpu::PipelineLayout,
-        target_format: wgpu::TextureFormat,
-        is_holo: bool,
-    ) -> wgpu::RenderPipeline {
-        let sm = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(if is_holo { "disc-holo" } else { "disc-classic" }),
-            source: wgpu::ShaderSource::Wgsl(disc_wgsl(is_holo).into()),
-        });
-        let pos2_layout = [wgpu::VertexBufferLayout {
-            array_stride: 8,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &[wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x2,
-                offset: 0,
-                shader_location: 0,
-            }],
-        }];
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(if is_holo { "disc-holo-pl" } else { "disc-classic-pl" }),
-            layout: Some(pl_layout),
-            vertex: wgpu::VertexState {
-                module: &sm,
-                entry_point: Some("vs_main"),
-                buffers: &pos2_layout,
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &sm,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview: None,
-            cache: None,
+        layout: &wgpu::BindGroupLayout,
+        ubuf: &wgpu::Buffer,
+        samp: &wgpu::Sampler,
+        cover: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bake-bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(samp) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(cover) },
+            ],
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_disc_bgs(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        ubuf: &wgpu::Buffer,
+        samp: &wgpu::Sampler,
+        albedo: &wgpu::TextureView,
+        groove: &wgpu::TextureView,
+        cover: &wgpu::TextureView,
+        cover_samp: &wgpu::Sampler,
+        fluid: &FluidPass,
+    ) -> [wgpu::BindGroup; 2] {
+        let mk = |fv: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("disc-bg"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(samp) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(albedo) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(groove) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(cover) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(cover_samp) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(fv) },
+                ],
+            })
+        };
+        if let Some((v0, v1)) = fluid.view_pair() {
+            [mk(v0), mk(v1)]
+        } else {
+            let d = fluid.dummy_view();
+            [mk(d), mk(d)]
+        }
+    }
+
+    fn rebuild_disc_bgs(&mut self) {
+        self.disc_bgs = Self::make_disc_bgs(
+            &self.device,
+            &self.disc_bgl,
+            &self.uniform_buf,
+            &self.sampler,
+            &self.baked_albedo_view,
+            &self.baked_groove_view,
+            &self.cover_view,
+            &self.cover_sampler,
+            &self.fluid_pass,
+        );
     }
 
     pub fn set_finish(&mut self, finish: FinishKind) {
@@ -774,144 +555,67 @@ impl VinylRenderer {
             return;
         }
         self.active_finish = finish;
-        let (base, swirl, rim) = palette_for_finish(finish);
-        self.uniforms.base_tint = base;
-        self.uniforms.swirl_accent = swirl;
-        self.uniforms.rim_highlight = rim;
-        self.uniforms.finish_id = finish_shader_id(finish);
-        match finish {
-            FinishKind::Classic if self.classic_pipeline.is_none() => {
-                self.classic_pipeline = Some(Self::compile_disc_pipeline(
-                    &self.device,
-                    &self.disc_pl_layout,
-                    self.target_format,
-                    false,
-                ));
-            }
-            FinishKind::Holo if self.holo_pipeline.is_none() => {
-                self.holo_pipeline = Some(Self::compile_disc_pipeline(
-                    &self.device,
-                    &self.disc_pl_layout,
-                    self.target_format,
-                    true,
-                ));
-            }
-            _ => {}
+        self.uniforms.finish_id = finish.finish_id();
+        let idx = finish.finish_id() as usize;
+        if self.disc_pipelines[idx].is_none() {
+            self.disc_pipelines[idx] =
+                Some(compile_disc_pipeline(&self.device, &self.disc_pl_layout, self.target_format, finish));
+        }
+        if finish == FinishKind::Liquid && self.fluid_pass.ensure_initialized(&self.device, &self.queue, &self.sampler) {
+            self.rebuild_disc_bgs();
         }
         self.bake_static();
     }
 
-    fn upload_cover_mips(queue: &wgpu::Queue, tex: &wgpu::Texture, size: u32, rgba: &[u8]) {
-        let mips = generate_rgba_mip_chain(size, rgba);
-        for (level, (sz, data)) in mips.iter().enumerate() {
-            // queue.write_texture handles non-256-aligned row pitches (e.g. 135*4 = 540 B) automatically.
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: tex,
-                    mip_level: level as u32,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(sz * 4),
-                    rows_per_image: Some(*sz),
-                },
-                wgpu::Extent3d {
-                    width: *sz,
-                    height: *sz,
-                    depth_or_array_layers: 1,
-                },
-            );
+    pub fn set_plinth(&mut self, plinth: PlinthKind) {
+        if self.active_plinth == plinth {
+            return;
         }
+        self.active_plinth = plinth;
+        self.uniforms.plinth_id = plinth.plinth_id();
+        self.uniforms.has_plinth = if plinth.has_plinth() { 1.0 } else { 0.0 };
+        self.uniforms.plinth_scale = plinth.scene_scale();
+        if plinth.has_plinth() && self.plinth_pipeline.is_none() {
+            self.plinth_pipeline = Some(create_plinth_pipeline(&self.device, &self.u_pl_layout, self.target_format));
+        }
+        self.update_obb(self.uniforms.arm_angle, self.uniforms.lift_height);
     }
 
-    fn create_cover_texture_and_upload(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        size: u32,
-        rgba: &[u8],
-    ) -> (wgpu::Texture, wgpu::TextureView) {
+    pub fn set_cover_and_palette(&mut self, size: u32, rgba: &[u8], palette: VinylPalette) {
         let sz = size.max(1);
-        let mip_level_count = (sz as f32).log2().floor() as u32 + 1;
-        let tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("vinyl-cover"),
-            size: wgpu::Extent3d {
-                width: sz,
-                height: sz,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        Self::upload_cover_mips(queue, &tex, sz, rgba);
-        let view = tex.create_view(&Default::default());
-        (tex, view)
-    }
-
-    pub fn set_cover_rgba(&mut self, size: u32, rgba: &[u8]) {
-        let sz = size.max(1);
+        self.uniforms.base_tint = palette.base_vec4();
+        self.uniforms.swirl_accent = palette.swirl_vec4();
+        self.uniforms.rim_highlight = palette.rim_vec4();
         if sz == self.cover_size {
-            Self::upload_cover_mips(&self.queue, &self.cover_tex, sz, rgba);
+            upload_cover_mips(&self.queue, &self.cover_tex, sz, rgba);
         } else {
-            let (tex, view) = Self::create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
-            self.bake_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bake-bg"),
-                layout: &self.bake_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&view) },
-                ],
-            });
-            self.disc_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("disc-bg"),
-                layout: &self.disc_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.baked_albedo_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.baked_groove_view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.cover_sampler) },
-                ],
-            });
+            let (tex, view) = create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
+            self.bake_bg = Self::make_bake_bg(&self.device, &self.bake_bgl, &self.uniform_buf, &self.sampler, &view);
             self.cover_tex = tex;
             self.cover_view = view;
             self.cover_size = sz;
+            self.rebuild_disc_bgs();
         }
         self.bake_static();
     }
 
     pub fn bake_static(&mut self) {
-        self.queue
-            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("bake-mrt"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment {
-                        view: &self.baked_albedo_view,
+                        view: &self.baked_albedo_mips[0],
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                         depth_slice: None,
                     }),
                     Some(wgpu::RenderPassColorAttachment {
                         view: &self.baked_groove_view,
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                         depth_slice: None,
                     }),
                 ],
@@ -923,10 +627,27 @@ impl VinylRenderer {
             rp.set_bind_group(0, &self.bake_bg, &[]);
             rp.draw(0..3, 0..1);
         }
+        // Alpha-weighted linear-light 4-tap mipmap chain (512 -> 256 -> 128)
+        for lv in 0..2 {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("bake-blit-mip"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.baked_albedo_mips[lv + 1],
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            rp.set_pipeline(&self.blit_mip_pipeline);
+            rp.set_bind_group(0, &self.blit_mip_bgs[lv], &[]);
+            rp.draw(0..3, 0..1);
+        }
         self.queue.submit(Some(enc.finish()));
     }
 
-    /// Synchronous immediate surface reconfigure on Resized (prevents DirectComposition flash/clip).
     pub fn resize(&mut self, phys_w: u32, phys_h: u32) {
         if phys_w == 0 || phys_h == 0 {
             return;
@@ -941,12 +662,12 @@ impl VinylRenderer {
     }
 
     fn update_obb(&mut self, arm_angle: f32, lift_height: f32) {
-        let verts = compute_tonearm_obb(arm_angle, lift_height);
-        self.queue
-            .write_buffer(&self.arm_vbuf, 0, bytemuck::cast_slice(&verts));
+        let verts = compute_tonearm_obb(arm_angle, lift_height, self.active_plinth.has_plinth());
+        self.queue.write_buffer(&self.arm_vbuf, 0, bytemuck::cast_slice(&verts));
     }
 
-    pub fn render_to_view(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_to_view(
         &mut self,
         view: &wgpu::TextureView,
         theta: f32,
@@ -954,61 +675,72 @@ impl VinylRenderer {
         arm_angle: f32,
         lift_height: f32,
         time: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        fluid_energy: f32,
+        step_fluid: bool,
+        is_playing: bool,
     ) {
         self.uniforms.theta = theta;
         self.uniforms.visual_omega = visual_omega;
         self.uniforms.arm_angle = arm_angle;
         self.uniforms.lift_height = lift_height;
         self.uniforms.time = time;
-        self.queue
-            .write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        self.uniforms.tilt_x = tilt_x;
+        self.uniforms.tilt_y = tilt_y;
+        self.uniforms.is_playing = if is_playing { 1.0 } else { 0.0 };
+        self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
         self.update_obb(arm_angle, lift_height);
 
-        let disc_pl = match self.active_finish {
-            FinishKind::Classic => self.classic_pipeline.as_ref().expect("classic compiled"),
-            FinishKind::Holo => self.holo_pipeline.as_ref().expect("holo compiled"),
-        };
-
         let mut enc = self.device.create_command_encoder(&Default::default());
+        if self.active_finish == FinishKind::Liquid && step_fluid && self.fluid_pass.is_allocated() {
+            self.fluid_pass.step(&mut enc, &self.queue, tilt_x, tilt_y, time, visual_omega, fluid_energy);
+        }
+        let disc_pl = self.disc_pipelines[self.active_finish.finish_id() as usize]
+            .as_ref()
+            .expect("active finish compiled");
+        let disc_bg = &self.disc_bgs[self.fluid_pass.current_idx()];
+
         {
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("vinyl-widget-frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
                     depth_slice: None,
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            // 1. Shadow annulus
-            rp.set_pipeline(&self.shadow_pipeline);
-            rp.set_bind_group(0, &self.shadow_bg, &[]);
-            rp.set_vertex_buffer(0, self.shadow_vbuf.slice(..));
-            rp.set_index_buffer(self.shadow_ibuf.slice(..), wgpu::IndexFormat::Uint16);
-            rp.draw_indexed(0..self.shadow_index_count, 0, 0..1);
-
-            // 2. Clipped 96-gon disc
+            if let Some(ref ppl) = self.plinth_pipeline.as_ref().filter(|_| self.active_plinth.has_plinth()) {
+                rp.set_pipeline(ppl);
+                rp.set_bind_group(0, &self.u_bg, &[]);
+                rp.set_vertex_buffer(0, self.plinth_vbuf.slice(..));
+                rp.draw(0..6, 0..1);
+            } else {
+                rp.set_pipeline(&self.shadow_pipeline);
+                rp.set_bind_group(0, &self.u_bg, &[]);
+                rp.set_vertex_buffer(0, self.shadow_vbuf.slice(..));
+                rp.set_index_buffer(self.shadow_ibuf.slice(..), wgpu::IndexFormat::Uint16);
+                rp.draw_indexed(0..self.shadow_index_count, 0, 0..1);
+            }
             rp.set_pipeline(disc_pl);
-            rp.set_bind_group(0, &self.disc_bg, &[]);
+            rp.set_bind_group(0, disc_bg, &[]);
             rp.set_vertex_buffer(0, self.disc_vbuf.slice(..));
             rp.set_index_buffer(self.disc_ibuf.slice(..), wgpu::IndexFormat::Uint16);
             rp.draw_indexed(0..self.disc_index_count, 0, 0..1);
 
-            // 3. Dynamic compact OBB tonearm (naked has_plinth = 0.0)
             rp.set_pipeline(&self.tonearm_pipeline);
-            rp.set_bind_group(0, &self.tonearm_bg, &[]);
+            rp.set_bind_group(0, &self.u_bg, &[]);
             rp.set_vertex_buffer(0, self.arm_vbuf.slice(..));
             rp.draw(0..4, 0..1);
         }
         self.queue.submit(Some(enc.finish()));
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render_frame(
         &mut self,
         theta: f32,
@@ -1016,6 +748,11 @@ impl VinylRenderer {
         arm_angle: f32,
         lift_height: f32,
         time: f32,
+        tilt_x: f32,
+        tilt_y: f32,
+        fluid_energy: f32,
+        step_fluid: bool,
+        is_playing: bool,
     ) -> bool {
         let Some(ref surface) = self.surface else { return false };
         let frame = match surface.get_current_texture() {
@@ -1029,106 +766,32 @@ impl VinylRenderer {
             Err(_) => return false,
         };
         let view = frame.texture.create_view(&Default::default());
-        self.render_to_view(&view, theta, visual_omega, arm_angle, lift_height, time);
+        self.render_to_view(
+            &view, theta, visual_omega, arm_angle, lift_height, time, tilt_x, tilt_y, fluid_energy,
+            step_fluid, is_playing,
+        );
         frame.present();
         true
     }
 
-    /// Offscreen 512x512 RGBA readback for visual audit + corners/midpoints/all-borders alpha check.
-    /// Returns `(corners_ok, edges_ok, center_ok, borders_max_alpha)`.
     pub fn render_audit_png(
         &mut self,
         finish: FinishKind,
+        plinth: PlinthKind,
         theta: f32,
         arm_angle: f32,
         lift_height: f32,
         out_path: &Path,
     ) -> (bool, bool, bool, u8) {
-        self.set_finish(finish);
-        let rt = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("audit-rt"),
-            size: wgpu::Extent3d {
-                width: BAKE_SIZE,
-                height: BAKE_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = rt.create_view(&Default::default());
-        self.render_to_view(&view, theta, 0.6283185, arm_angle, lift_height, 1.25);
-
-        let row_bytes = BAKE_SIZE * 4;
-        let read_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("audit-buf"),
-            size: (row_bytes * BAKE_SIZE) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            rt.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &read_buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row_bytes),
-                    rows_per_image: Some(BAKE_SIZE),
-                },
-            },
-            wgpu::Extent3d {
-                width: BAKE_SIZE,
-                height: BAKE_SIZE,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit(Some(enc.finish()));
-        let slice = read_buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-        let data = slice.get_mapped_range();
-        let mut straight = vec![0u8; data.len()];
-        for chunk in straight.chunks_exact_mut(4).zip(data.chunks_exact(4)) {
-            let (dst, src) = chunk;
-            let a = src[3];
-            if a == 0 || a == 255 {
-                dst.copy_from_slice(src);
-            } else {
-                let af = a as f32 / 255.0;
-                dst[0] = ((src[0] as f32 / af).min(255.0)) as u8;
-                dst[1] = ((src[1] as f32 / af).min(255.0)) as u8;
-                dst[2] = ((src[2] as f32 / af).min(255.0)) as u8;
-                dst[3] = a;
-            }
-        }
-        let px = |x: u32, y: u32| straight[((y * BAKE_SIZE + x) * 4 + 3) as usize];
-        let last = BAKE_SIZE - 1;
-        let mid = BAKE_SIZE / 2;
-        let corners_ok = px(0, 0) == 0 && px(last, 0) == 0 && px(0, last) == 0 && px(last, last) == 0;
-        let midpoints_ok =
-            px(mid, 0) == 0 && px(mid, last) == 0 && px(0, mid) == 0 && px(last, mid) == 0;
-        let mut borders_max_alpha = 0u8;
-        for i in 0..BAKE_SIZE {
-            borders_max_alpha = borders_max_alpha
-                .max(px(i, 0))
-                .max(px(i, last))
-                .max(px(0, i))
-                .max(px(last, i));
-        }
-        let edges_ok = midpoints_ok && borders_max_alpha == 0;
-        let center_ok = px(mid, mid) > 240;
-        drop(data);
-        read_buf.unmap();
-
-        if let Some(parent) = out_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let img = image::RgbaImage::from_raw(BAKE_SIZE, BAKE_SIZE, straight).expect("rgba image");
-        img.save(out_path).expect("save audit png");
-        (corners_ok, edges_ok, center_ok, borders_max_alpha)
+        audit::render_audit_png(self, finish, plinth, theta, arm_angle, lift_height, out_path)
     }
+
+    pub fn default_palette_for_cover(rgba: &[u8], size: u32) -> VinylPalette {
+        extract_vinyl_palette(rgba, size, size)
+    }
+
+    pub fn fluid_allocated(&self) -> bool {
+        self.fluid_pass.is_allocated()
+    }
+    pub fn fluid_steps(&self) -> u64 { self.fluid_pass.steps }
 }

@@ -2,10 +2,14 @@
 
 mod bench_runner;
 mod config;
+mod drag;
+mod palette;
 mod physics;
 mod renderer;
 mod shaders;
 mod smtc;
+#[cfg(test)]
+mod tests;
 mod win32_shell;
 
 use std::env;
@@ -14,20 +18,24 @@ use std::time::{Duration, Instant};
 
 use bench_runner::{
     decode_default_cover_rgba, emit, parse_cli, run_render_audit, run_smtc_live_test, BenchAction,
-    BenchRunner, CliOpts,
+    BenchRunner, BenchStage, CliOpts,
 };
 use config::{
-    resolve_window_pos, FinishKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
+    resolve_window_pos, FinishKind, PlinthKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE,
+    MIN_LOGICAL_SIZE,
 };
-use physics::{PlatterMotor, TonearmKinematics};
+use drag::{DragEnd, DragPoll, DragState};
+use palette::VinylPalette;
+use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
 use renderer::VinylRenderer;
 use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use win32_shell::{
     acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
     set_hit_test_state, set_menu_state, show_context_menu, MenuState, SingleInstanceGuard,
-    TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE,
-    CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33,
-    CMD_SPEED_6, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_MENU_ACTION,
+    TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL, CMD_NEXT,
+    CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE,
+    CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
+    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST, WM_MENU_ACTION,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
@@ -48,7 +56,7 @@ use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
-use winit::keyboard::ModifiersState;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
@@ -71,6 +79,7 @@ fn attach_parent_console_if_cli() {
 enum WidgetEvent {
     Smtc(SmtcEvent),
     MenuCmd(usize),
+    CaptureLost,
 }
 
 static MENU_PROXY: std::sync::OnceLock<EventLoopProxy<WidgetEvent>> = std::sync::OnceLock::new();
@@ -86,6 +95,12 @@ extern "system" fn menu_forward_subclass(
     if msg == WM_MENU_ACTION {
         if let Some(p) = MENU_PROXY.get() {
             let _ = p.send_event(WidgetEvent::MenuCmd(wparam.0));
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_CAPTURE_LOST {
+        if let Some(p) = MENU_PROXY.get() {
+            let _ = p.send_event(WidgetEvent::CaptureLost);
         }
         return LRESULT(0);
     }
@@ -106,20 +121,20 @@ struct WidgetApp {
     smtc: Option<SmtcHandle>,
     smtc_state: SmtcSnapshot,
     default_cover: (u32, Vec<u8>),
+    default_palette: VinylPalette,
 
     motor: PlatterMotor,
     tonearm: TonearmKinematics,
+    gravity: VirtualGravity,
     local_playing: bool,
     accum_time: f32,
     last_step: Instant,
     next_frame: Instant,
     first_frame_sent: bool,
 
-    // Pointer interaction (HTCLIENT + 4px drag threshold)
     modifiers: ModifiersState,
     cursor_pos: (f64, f64),
-    left_down_pos: Option<(f64, f64)>,
-    drag_started: bool,
+    drag: DragState,
     last_click: Option<(Instant, (f64, f64))>,
 
     bench: BenchRunner,
@@ -139,7 +154,11 @@ impl WidgetApp {
 
     fn sync_shell_state(&self) {
         let locked = self.cfg.click_through_locked;
-        set_hit_test_state(self.tonearm.display_angle(self.motor.theta), locked);
+        set_hit_test_state(
+            self.tonearm.display_angle(self.motor.theta),
+            locked,
+            self.cfg.plinth.has_plinth(),
+        );
         set_menu_state(MenuState {
             is_playing: self.is_effectively_playing(),
             has_session: self.smtc_state.has_session,
@@ -147,6 +166,7 @@ impl WidgetApp {
             can_prev: self.smtc_state.can_prev,
             can_next: self.smtc_state.can_next,
             finish: self.cfg.finish,
+            plinth: self.cfg.plinth,
             speed: self.cfg.speed_preset,
             size_logical: self.cfg.size_logical,
             always_on_top: self.cfg.always_on_top,
@@ -158,10 +178,7 @@ impl WidgetApp {
                 if self.smtc_state.artist.is_empty() {
                     format!("{prefix}Vinyl Studio — {}", self.smtc_state.title)
                 } else {
-                    format!(
-                        "{prefix}Vinyl Studio — {} - {}",
-                        self.smtc_state.title, self.smtc_state.artist
-                    )
+                    format!("{prefix}Vinyl Studio — {} - {}", self.smtc_state.title, self.smtc_state.artist)
                 }
             } else {
                 format!("{prefix}Vinyl Studio")
@@ -187,6 +204,31 @@ impl WidgetApp {
         self.sync_shell_state();
     }
 
+    fn set_finish(&mut self, finish: FinishKind) {
+        self.cfg.finish = finish;
+        if let Some(ref mut r) = self.renderer {
+            r.set_finish(finish);
+        }
+        if finish == FinishKind::Liquid {
+            self.gravity.wake(1.0);
+        }
+        self.draw_now();
+        if !self.cli.bench_mode {
+            self.cfg.save();
+        }
+    }
+
+    fn set_plinth(&mut self, plinth: PlinthKind) {
+        self.cfg.plinth = plinth;
+        if let Some(ref mut r) = self.renderer {
+            r.set_plinth(plinth);
+        }
+        self.draw_now();
+        if !self.cli.bench_mode {
+            self.cfg.save();
+        }
+    }
+
     fn resize_logical(&mut self, next_logical: u32) {
         let clamped = next_logical.clamp(MIN_LOGICAL_SIZE, MAX_LOGICAL_SIZE);
         if clamped == self.cfg.size_logical {
@@ -209,6 +251,14 @@ impl WidgetApp {
     }
 
     fn draw_now(&mut self) {
+        let is_playing = self.is_effectively_playing();
+        let is_liquid = self.cfg.finish == FinishKind::Liquid;
+        let step_fluid = is_liquid && self.gravity.should_step_fluid();
+        let (tx, ty, eng) = if is_liquid {
+            (self.gravity.tilt_x, self.gravity.tilt_y, self.gravity.energy)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
         if let Some(ref mut r) = self.renderer {
             let arm_disp = self.tonearm.display_angle(self.motor.theta);
             if r.render_frame(
@@ -217,22 +267,51 @@ impl WidgetApp {
                 arm_disp,
                 self.tonearm.lift_height,
                 self.accum_time,
+                tx,
+                ty,
+                eng,
+                step_fluid,
+                is_playing,
             ) {
-                self.bench.record_frame();
+                let now = Instant::now();
+                self.bench.record_frame(now, r.fluid_steps());
                 if !self.first_frame_sent {
                     self.first_frame_sent = true;
                     let ff_ms = self.t_start.elapsed().as_secs_f64() * 1000.0;
                     emit(&format!(
-                        "STARTUP_TIMING adapter_ms={:.2} device_ms={:.2} pipeline_ms={:.2} bake_ms={:.2} first_frame_ms={:.2} adapter={}",
+                        "STARTUP_TIMING adapter_ms={:.2} device_ms={:.2} pipeline_ms={:.2} bake_ms={:.2} first_frame_ms={:.2} fluid_alloc={} adapter={}",
                         r.timing.adapter_ms,
                         r.timing.device_ms,
                         r.timing.pipeline_ms,
                         r.timing.bake_ms,
                         ff_ms,
+                        r.fluid_allocated(),
                         r.adapter_name
                     ));
                 }
             }
+        }
+    }
+
+    fn apply_drag_end(&mut self, end: DragEnd) -> bool {
+        if let (true, Some((x, y)), false) = (end.was_drag, end.final_pos, self.cli.bench_mode) {
+            self.cfg.x = Some(x);
+            self.cfg.y = Some(y);
+            self.cfg.save(); // Save strictly ONCE after a real drag > 4px!
+        }
+        end.was_drag
+    }
+    fn cancel_drag(&mut self, release_os_capture: bool) -> bool {
+        let end = self.drag.cancel(self.hwnd, release_os_capture);
+        self.apply_drag_end(end)
+    }
+    fn poll_drag(&mut self) {
+        let Some(hwnd) = self.hwnd else { return };
+        match self.drag.poll_move(hwnd) {
+            // Hard Liquid gate: never wake gravity/fluid on Classic, Holo, or Pearl!
+            DragPoll::Moved(ax, ay) if self.cfg.finish == FinishKind::Liquid => self.gravity.inject_shake(ax, ay),
+            DragPoll::HardwareReleased | DragPoll::EscapePressed => { self.cancel_drag(true); }
+            _ => {}
         }
     }
 
@@ -249,22 +328,14 @@ impl WidgetApp {
                     smtc.send(SmtcCommand::Next);
                 }
             }
-            CMD_FINISH_CLASSIC => {
-                self.cfg.finish = FinishKind::Classic;
-                if let Some(ref mut r) = self.renderer {
-                    r.set_finish(FinishKind::Classic);
-                }
-                self.draw_now();
-                self.cfg.save();
-            }
-            CMD_FINISH_HOLO => {
-                self.cfg.finish = FinishKind::Holo;
-                if let Some(ref mut r) = self.renderer {
-                    r.set_finish(FinishKind::Holo);
-                }
-                self.draw_now();
-                self.cfg.save();
-            }
+            CMD_FINISH_CLASSIC => self.set_finish(FinishKind::Classic),
+            CMD_FINISH_LIQUID => self.set_finish(FinishKind::Liquid),
+            CMD_FINISH_HOLO => self.set_finish(FinishKind::Holo),
+            CMD_FINISH_PEARL => self.set_finish(FinishKind::Pearl),
+            CMD_PLINTH_NONE => self.set_plinth(PlinthKind::None),
+            CMD_PLINTH_ALUMINUM => self.set_plinth(PlinthKind::Aluminum),
+            CMD_PLINTH_WALNUT => self.set_plinth(PlinthKind::Walnut),
+            CMD_PLINTH_ACRYLIC => self.set_plinth(PlinthKind::Acrylic),
             CMD_SPEED_6 => {
                 self.cfg.speed_preset = SpeedPreset::Ambient;
                 self.motor.set_preset(SpeedPreset::Ambient);
@@ -301,9 +372,7 @@ impl WidgetApp {
                 }
                 self.cfg.save();
             }
-            CMD_OPEN_STUDIO => {
-                emit("OPEN_STUDIO_PLACEHOLDER (Cut 3 will launch on-demand WebView2)");
-            }
+            CMD_OPEN_STUDIO => emit("OPEN_STUDIO_PLACEHOLDER (Cut 3 will launch on-demand WebView2)"),
             CMD_QUIT => {
                 if let Some(ref smtc) = self.smtc {
                     smtc.send(SmtcCommand::Shutdown);
@@ -319,7 +388,11 @@ impl WidgetApp {
         if self.cli.bench_mode {
             return self.bench.is_spinning();
         }
-        self.is_effectively_playing() || !self.motor.is_settled() || !self.tonearm.is_settled()
+        let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
+        self.is_effectively_playing()
+            || !self.motor.is_settled()
+            || !self.tonearm.is_settled()
+            || liquid_busy
     }
 }
 
@@ -338,8 +411,6 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             resolve_window_pos(&self.cfg, phys_size as i32, phys_size as i32)
         };
 
-        // CRITICAL: WS_EX_NOREDIRECTIONBITMAP MUST be passed at CreateWindowExW time via winit!
-        // Windows silently ignores setting WS_EX_NOREDIRECTIONBITMAP post-creation via SetWindowLongPtrW.
         let attrs = WindowAttributes::default()
             .with_title("Vinyl Studio")
             .with_inner_size(PhysicalSize::new(phys_size, phys_size))
@@ -365,11 +436,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let want = (ex & !(WS_EX_APPWINDOW.0 as isize))
                 | (WS_EX_TOOLWINDOW.0 as isize)
-                | if self.cfg.always_on_top {
-                    WS_EX_TOPMOST.0 as isize
-                } else {
-                    0
-                };
+                | if self.cfg.always_on_top { WS_EX_TOPMOST.0 as isize } else { 0 };
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
             let _ = SetWindowPos(
                 hwnd,
@@ -385,22 +452,14 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
         };
         let has_no_redir = (ex_after & (WS_EX_NOREDIRECTIONBITMAP.0 as isize)) != 0;
-        assert!(
-            has_no_redir,
-            "WS_EX_NOREDIRECTIONBITMAP missing after CreateWindowExW (exstyle=0x{ex_after:X})"
-        );
+        assert!(has_no_redir, "WS_EX_NOREDIRECTIONBITMAP missing (exstyle=0x{ex_after:X})");
         apply_click_through_style(hwnd, self.cfg.click_through_locked && !self.cli.bench_mode);
 
         let win_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         emit(&format!(
-            "HOST_INFO pid={} dpi={} scale={:.3} phys={}x{} logical={} finish={:?}",
-            std::process::id(),
-            win_dpi,
-            win_dpi as f64 / 96.0,
-            phys_size,
-            phys_size,
-            self.cfg.size_logical,
-            self.cfg.finish
+            "HOST_INFO pid={} dpi={} scale={:.3} phys={}x{} logical={} finish={:?} plinth={:?}",
+            std::process::id(), win_dpi, win_dpi as f64 / 96.0, phys_size, phys_size,
+            self.cfg.size_logical, self.cfg.finish, self.cfg.plinth
         ));
 
         let renderer = VinylRenderer::new_windowed(
@@ -408,22 +467,17 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             phys_size,
             phys_size,
             self.cfg.finish,
+            self.cfg.plinth,
             self.default_cover.0,
             &self.default_cover.1,
+            self.default_palette,
         );
         emit(&format!(
             "SURFACE_INFO exstyle=0x{ex_after:X} no_redirection_bitmap={has_no_redir} swapchain_kind=DxgiFromVisual format={:?} alpha_mode={:?} cover_fmt=Rgba8Unorm adapter={}",
-            renderer.surface_format,
-            renderer.alpha_mode,
-            renderer.adapter_name
+            renderer.surface_format, renderer.alpha_mode, renderer.adapter_name
         ));
 
-        let tray = if !self.cli.bench_mode {
-            Some(TrayIcon::new(hwnd, "Vinyl Studio"))
-        } else {
-            None
-        };
-
+        let tray = if !self.cli.bench_mode { Some(TrayIcon::new(hwnd, "Vinyl Studio")) } else { None };
         let _ = MENU_PROXY.set(self.proxy.clone());
         let smtc = if !self.cli.bench_mode {
             let p = self.proxy.clone();
@@ -450,12 +504,15 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         if self.cli.bench_mode {
             self.motor.is_powered = true;
             self.tonearm.command_play(0.34);
-            self.bench.start_spin60(self.last_step);
+            if self.cli.bench_shake && self.cfg.finish == FinishKind::Liquid {
+                self.gravity.inject_shake(2.6, -1.9);
+            }
+            let fs0 = self.renderer.as_ref().map_or(0, |r| r.fluid_steps());
+            self.bench.start_spin60(self.last_step, fs0);
         }
 
         self.sync_shell_state();
         self.draw_now();
-
         if self.cli.cold_only {
             event_loop.exit();
         }
@@ -483,21 +540,20 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.sync_shell_state();
                 self.draw_now();
             }
-            WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba }) => {
+            WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
                 if let Some(ref mut r) = self.renderer {
-                    r.set_cover_rgba(size, &rgba);
+                    r.set_cover_and_palette(size, &rgba, palette);
                 }
                 self.draw_now();
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
                 if let Some(ref mut r) = self.renderer {
-                    r.set_cover_rgba(self.default_cover.0, &self.default_cover.1);
+                    r.set_cover_and_palette(self.default_cover.0, &self.default_cover.1, self.default_palette);
                 }
                 self.draw_now();
             }
-            WidgetEvent::MenuCmd(cmd) => {
-                self.handle_menu_cmd(cmd, event_loop);
-            }
+            WidgetEvent::MenuCmd(cmd) => self.handle_menu_cmd(cmd, event_loop),
+            WidgetEvent::CaptureLost => { self.cancel_drag(false); }
         }
     }
 
@@ -510,44 +566,31 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 event_loop.exit();
             }
             WindowEvent::Resized(new_size) => {
-                // Direct synchronous reconfigure (no 60ms debounce flicker on discrete Ctrl+Wheel!)
                 if let Some(ref mut r) = self.renderer {
                     r.resize(new_size.width, new_size.height);
                 }
                 self.draw_now();
             }
-            WindowEvent::Moved(pos) => {
-                if !self.cli.bench_mode {
-                    self.cfg.x = Some(pos.x);
-                    self.cfg.y = Some(pos.y);
-                    self.cfg.save();
+            WindowEvent::Focused(false) => { self.cancel_drag(true); }
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) {
+                    self.cancel_drag(true);
                 }
             }
-            WindowEvent::ModifiersChanged(m) => {
-                self.modifiers = m.state();
-            }
+            WindowEvent::ModifiersChanged(m) => { self.modifiers = m.state(); }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x, position.y);
-                if let Some((sx, sy)) = self.left_down_pos {
-                    if !self.drag_started && (position.x - sx).hypot(position.y - sy) > 4.0 {
-                        self.drag_started = true;
-                        self.left_down_pos = None;
-                        if let Some(ref w) = self.window {
-                            let _ = w.drag_window();
-                        }
-                    }
-                }
+                self.poll_drag();
             }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
-                    self.left_down_pos = Some(self.cursor_pos);
-                    self.drag_started = false;
+                    if let Some(hwnd) = self.hwnd { self.drag.on_left_down(hwnd); }
                 }
                 (MouseButton::Left, ElementState::Released) => {
-                    let was_drag = self.drag_started;
-                    self.left_down_pos = None;
-                    self.drag_started = false;
+                    let end = self.drag.on_left_up();
+                    let was_drag = self.apply_drag_end(end);
                     if !was_drag {
+                        // Single click (<= 4px) NEVER writes widget.json!
                         let now = Instant::now();
                         let is_dbl = self
                             .last_click
@@ -586,9 +629,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     }
                 }
             }
-            WindowEvent::RedrawRequested => {
-                self.draw_now();
-            }
+            WindowEvent::RedrawRequested => self.draw_now(),
             _ => {}
         }
     }
@@ -613,6 +654,9 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     self.accum_time += dt;
                     self.motor.step(dt);
                     self.tonearm.step(dt);
+                    if self.cfg.finish == FinishKind::Liquid {
+                        self.gravity.step(dt, self.motor.visual_omega);
+                    }
                     self.draw_now();
                     self.next_frame += frame_step;
                     if self.next_frame < now {
@@ -621,7 +665,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
                 }
                 BenchAction::WaitUntil(deadline) => {
-                    if self.bench.stage == bench_runner::BenchStage::Spin30 && deadline == now {
+                    if self.bench.stage == BenchStage::Spin30 && deadline == now {
                         self.last_step = now;
                         self.next_frame = now;
                     }
@@ -632,6 +676,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             return;
         }
 
+        if self.drag.is_tracking() { self.poll_drag(); }
         if self.is_animating() {
             if now >= self.next_frame {
                 let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
@@ -639,20 +684,35 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.accum_time += dt;
                 self.motor.step(dt);
                 self.tonearm.step(dt);
+                if self.cfg.finish == FinishKind::Liquid {
+                    self.gravity.step(dt, self.motor.visual_omega);
+                }
                 set_hit_test_state(
                     self.tonearm.display_angle(self.motor.theta),
                     self.cfg.click_through_locked,
+                    self.cfg.plinth.has_plinth(),
                 );
                 self.draw_now();
-                self.next_frame += Duration::from_nanos(16_666_667);
+                let step = desired_frame_interval(
+                    self.cfg.speed_preset,
+                    self.cfg.finish,
+                    self.motor.is_steady_speed(),
+                    self.tonearm.is_tracking(),
+                    self.gravity.should_step_fluid(),
+                    self.cfg.adaptive_30fps,
+                );
+                self.next_frame += step;
                 if self.next_frame < now {
-                    self.next_frame = now + Duration::from_nanos(16_666_667);
+                    self.next_frame = now + step;
                 }
             }
-            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-        } else {
-            // True zero-Hz sleep woken exclusively by EventLoopProxy SMTC events or user input!
-            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+        let drag_wake = self.drag.is_tracking().then(|| now + Duration::from_millis(8));
+        match (self.is_animating(), drag_wake) {
+            (true, Some(dw)) => event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame.min(dw))),
+            (true, None) => event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame)),
+            (false, Some(dw)) => event_loop.set_control_flow(ControlFlow::WaitUntil(dw)),
+            (false, None) => event_loop.set_control_flow(ControlFlow::Wait),
         }
     }
 }
@@ -665,12 +725,12 @@ fn main() {
     }
     let cli = parse_cli();
     let default_cover = decode_default_cover_rgba();
+    let default_palette = VinylRenderer::default_palette_for_cover(&default_cover.1, default_cover.0);
 
     if let Some(ref dir) = cli.render_audit_dir {
         run_render_audit(dir, &default_cover);
         return;
     }
-
     if cli.smtc_live_test {
         run_smtc_live_test(cli.dump_smtc_cover);
         return;
@@ -688,25 +748,21 @@ fn main() {
         }
     };
 
-    // CRITICAL: Must enable uxtheme AllowDark (#135) BEFORE creating ANY window!
     init_dark_mode_menus();
 
-    let mut cfg = if cli.bench_mode {
-        WidgetConfig::default()
-    } else {
-        WidgetConfig::load()
-    };
+    let mut cfg = if cli.bench_mode { WidgetConfig::default() } else { WidgetConfig::load() };
     if let Some(f) = cli.bench_finish {
         cfg.finish = f;
     }
+    if let Some(p) = cli.bench_plinth {
+        cfg.plinth = p;
+    }
 
     let motor = PlatterMotor::new(cfg.speed_preset);
-    let event_loop = EventLoop::<WidgetEvent>::with_user_event()
-        .build()
-        .expect("event_loop");
+    let event_loop = EventLoop::<WidgetEvent>::with_user_event().build().expect("event_loop");
     let proxy = event_loop.create_proxy();
-
     let now = Instant::now();
+
     let mut app = WidgetApp {
         t_start,
         cli,
@@ -720,8 +776,10 @@ fn main() {
         smtc: None,
         smtc_state: SmtcSnapshot::default(),
         default_cover,
+        default_palette,
         motor,
         tonearm: TonearmKinematics::default(),
+        gravity: VirtualGravity::default(),
         local_playing: false,
         accum_time: 0.0,
         last_step: now,
@@ -729,135 +787,9 @@ fn main() {
         first_frame_sent: false,
         modifiers: ModifiersState::empty(),
         cursor_pos: (0.0, 0.0),
-        left_down_pos: None,
-        drag_started: false,
+        drag: DragState::default(),
         last_click: None,
         bench: BenchRunner::new(now),
     };
     event_loop.run_app(&mut app).expect("run_app");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::physics::{
-        angle_for_radius, stylus_pos_for_angle, GROOVE_INNER, GROOVE_OUTER,
-        SMTC_NO_DURATION_PROGRESS,
-    };
-    use crate::smtc::{crop_cover_square_rgba, fnv1a_64};
-    use crate::win32_shell::truncate_utf16_safe;
-
-    #[test]
-    fn tonearm_law_of_cosines_round_trip() {
-        for i in 0..=20 {
-            let r = GROOVE_INNER + (i as f32 / 20.0) * (GROOVE_OUTER - GROOVE_INNER);
-            let a = angle_for_radius(r);
-            let (_, _, rr) = stylus_pos_for_angle(a);
-            assert!((rr - r).abs() < 1e-4, "r mismatch: {rr} vs {r}");
-        }
-    }
-
-    #[test]
-    fn hit_test_joint_disc_and_tonearm() {
-        assert!(physics::hit_test_ndc(0.0, 0.0, 0.05));
-        assert!(physics::hit_test_ndc(0.78, 0.0, 0.05));
-        assert!(physics::hit_test_ndc(0.765, 0.585, 0.05)); // pivot outside disc
-        assert!(physics::hit_test_ndc(0.775, 0.76, 0.05)); // counterweight outside disc
-        assert!(!physics::hit_test_ndc(-0.96, 0.96, 0.05));
-        assert!(!physics::hit_test_ndc(-0.96, -0.96, 0.05));
-    }
-
-    #[test]
-    fn smtc_progress_handles_no_duration_and_stale_ts() {
-        assert_eq!(
-            physics::compute_smtc_progress(true, 0.0, 0.0, -1.0),
-            SMTC_NO_DURATION_PROGRESS
-        );
-        assert_eq!(physics::compute_smtc_progress(true, 10.0, 100.0, -1.0), 0.10);
-        assert!((physics::compute_smtc_progress(true, 10.0, 100.0, 15.0) - 0.25).abs() < 1e-5);
-        assert!((physics::compute_smtc_progress(false, 10.0, 100.0, 15.0) - 0.10).abs() < 1e-5);
-        assert_eq!(physics::compute_smtc_progress(true, 95.0, 100.0, 30.0), 1.0);
-    }
-
-    #[test]
-    fn utf16_tooltip_truncation_preserves_surrogate_pairs() {
-        let short = truncate_utf16_safe("Vinyl Studio — ☾ - 沙皮", 127);
-        assert_eq!(*short.last().unwrap(), 0);
-        let with_emoji = format!("{}🎵🎵🎵🎵", "A".repeat(122));
-        let trunc = truncate_utf16_safe(&with_emoji, 127);
-        assert!(trunc.len() <= 128);
-        assert_eq!(*trunc.last().unwrap(), 0);
-        // Must decode cleanly as valid UTF-16 without unpaired surrogates
-        assert!(String::from_utf16(&trunc[..trunc.len() - 1]).is_ok());
-    }
-
-    #[test]
-    fn cover_center_square_crop_handles_16_by_9() {
-        let mut wide = image::RgbaImage::new(320, 180);
-        // Paint center square green, left/right wings red
-        for y in 0..180 {
-            for x in 0..320 {
-                let p = if x >= 70 && x < 250 {
-                    image::Rgba([0, 220, 40, 255])
-                } else {
-                    image::Rgba([220, 0, 0, 255])
-                };
-                wide.put_pixel(x, y, p);
-            }
-        }
-        let dyn_img = image::DynamicImage::ImageRgba8(wide);
-        let (out_size, out) = crop_cover_square_rgba(&dyn_img, 64);
-        assert_eq!(out_size, 64);
-        assert_eq!(out.len(), 64 * 64 * 4);
-        // Left edge of cropped 1:1 square should be green (NOT red wings!)
-        assert!(out[1] > 180 && out[0] < 40);
-        assert_ne!(fnv1a_64(b"abc"), fnv1a_64(b"abd"));
-    }
-
-    #[test]
-    fn cover_downscale_only_preserves_small_and_caps_large() {
-        let small = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-            135,
-            135,
-            image::Rgba([40, 80, 160, 255]),
-        ));
-        let (small_sz, small_rgba) = crop_cover_square_rgba(&small, 512);
-        assert_eq!(small_sz, 135);
-        assert_eq!(small_rgba.len(), 135 * 135 * 4);
-
-        let mut wide = image::RgbaImage::new(1920, 1080);
-        for y in 0..1080 {
-            for x in 0..1920 {
-                let p = if x >= 420 && x < 1500 {
-                    image::Rgba([10, 200, 30, 255])
-                } else {
-                    image::Rgba([220, 10, 10, 255])
-                };
-                wide.put_pixel(x, y, p);
-            }
-        }
-        let (lg_sz, lg_rgba) = crop_cover_square_rgba(&image::DynamicImage::ImageRgba8(wide), 512);
-        assert_eq!(lg_sz, 512);
-        assert_eq!(lg_rgba.len(), 512 * 512 * 4);
-        assert!(lg_rgba[1] > 180 && lg_rgba[0] < 40);
-    }
-
-    #[test]
-    fn mip_chain_dimensions_match_npot_and_pot() {
-        let npot = vec![128u8; 135 * 135 * 4];
-        let npot_dims: Vec<u32> = renderer::generate_rgba_mip_chain(135, &npot)
-            .into_iter()
-            .map(|(sz, _)| sz)
-            .collect();
-        assert_eq!(npot_dims, vec![135, 67, 33, 16, 8, 4, 2, 1]);
-
-        let pot = vec![64u8; 512 * 512 * 4];
-        let pot_dims: Vec<u32> = renderer::generate_rgba_mip_chain(512, &pot)
-            .into_iter()
-            .map(|(sz, _)| sz)
-            .collect();
-        assert_eq!(pot_dims.len(), 10);
-        assert_eq!(*pot_dims.first().unwrap(), 512);
-        assert_eq!(*pot_dims.last().unwrap(), 1);
-    }
 }

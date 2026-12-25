@@ -1,7 +1,9 @@
 //! Exact 1:1 Rust port of packages/vinyl-core geometry, PlatterMotor, TonearmKinematics,
 //! normalized joint disc+tonearm hit-testing, and safe SMTC timeline progress mapping.
 
-use crate::config::SpeedPreset;
+use std::time::Duration;
+
+use crate::config::{FinishKind, SpeedPreset};
 
 pub const PLATTER_OUTER: f32 = 0.794;
 pub const DISC_MESH_R: f32 = PLATTER_OUTER + 0.012; // 0.806
@@ -17,6 +19,17 @@ pub const ARM_L2: f32 = 0.235;
 pub const ARM_PHI: f32 = 0.32;
 pub const ARM_STYLUS_OFFSET: f32 = ARM_L2;
 pub const ARM_ANGLE_PARK: f32 = -0.165;
+
+const ANTI_SKATE_X: f32 = 0.892;
+const ANTI_SKATE_Y: f32 = 0.492;
+const ANTI_SKATE_R: f32 = 0.036;
+const CUE_BASE_X: f32 = 0.858;
+const CUE_BASE_Y: f32 = 0.392;
+const REST_X: f32 = 0.814_275;
+const REST_Y: f32 = 0.289_075;
+
+pub const PLINTH_HALF: f32 = 0.845;
+pub const PLINTH_CORNER_R: f32 = 0.090;
 
 /// Nominal resting groove progress when SMTC returns `end <= 0` (e.g., NetEase Cloud Music).
 pub const SMTC_NO_DURATION_PROGRESS: f32 = 0.28;
@@ -87,8 +100,19 @@ fn dist_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 
     (px - (ax + vx * t)).hypot(py - (ay + vy * t))
 }
 
-/// Joint normalized hit-test (disc + gimbal + counterweight + J-arm + headshell) in NDC [-1, 1], Y-up.
-pub fn hit_test_ndc(nx: f32, ny: f32, arm_angle: f32) -> bool {
+fn sd_round_box(px: f32, py: f32, bx: f32, by: f32, r: f32) -> f32 {
+    let qx = px.abs() - bx;
+    let qy = py.abs() - by;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+/// Joint normalized hit-test in NDC [-1, 1] (Y-up).
+/// - Naked (`has_plinth = false`): disc + gimbal + counterweight + J-arm capsule.
+/// - Plinth (`has_plinth = true`): rounded plinth body (`half_extents = 0.845`, `r = 0.090`).
+pub fn hit_test_ndc(nx: f32, ny: f32, arm_angle: f32, has_plinth: bool) -> bool {
+    if has_plinth {
+        return sd_round_box(nx, ny, PLINTH_HALF - PLINTH_CORNER_R, PLINTH_HALF - PLINTH_CORNER_R, PLINTH_CORNER_R) <= 0.0;
+    }
     if nx.hypot(ny) <= DISC_MESH_R {
         return true;
     }
@@ -107,6 +131,110 @@ pub fn hit_test_ndc(nx: f32, ny: f32, arm_angle: f32) -> bool {
     let tip_y = knee_y + fy * (ARM_STYLUS_OFFSET + 0.02);
     dist_to_segment(nx, ny, rear_x, rear_y, knee_x, knee_y) <= 0.055
         || dist_to_segment(nx, ny, knee_x, knee_y, tip_x, tip_y) <= 0.06
+}
+
+/// Adaptive frame budget: uses 30fps strictly in steady Ambient 6 RPM cruise with settled motor/arm
+/// and idle/non-Liquid fluid; boosts instantaneously to 60fps for transitions, higher RPMs, or sloshing Liquid.
+pub fn desired_frame_interval(
+    speed: SpeedPreset,
+    finish: FinishKind,
+    motor_steady: bool,
+    arm_tracking: bool,
+    fluid_active: bool,
+    adaptive_30fps_enabled: bool,
+) -> Duration {
+    if adaptive_30fps_enabled
+        && speed == SpeedPreset::Ambient
+        && motor_steady
+        && arm_tracking
+        && !(finish == FinishKind::Liquid && fluid_active)
+    {
+        Duration::from_nanos(33_333_333)
+    } else {
+        Duration::from_nanos(16_666_667)
+    }
+}
+
+/// Exact 1:1 port of `packages/vinyl-core/src/physics/gravity.ts`.
+pub struct VirtualGravity {
+    pub tilt_x: f32,
+    pub tilt_y: f32,
+    pub energy: f32,
+    vel_x: f32,
+    vel_y: f32,
+    prev_omega: f32,
+}
+
+impl Default for VirtualGravity {
+    fn default() -> Self {
+        Self {
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            energy: 1.0,
+            vel_x: 0.0,
+            vel_y: 0.0,
+            prev_omega: 0.0,
+        }
+    }
+}
+
+impl VirtualGravity {
+    pub const SLEEP_THRESHOLD: f32 = 0.004;
+
+    pub fn inject_shake(&mut self, ax: f32, ay: f32) {
+        let mag = ax.hypot(ay);
+        self.vel_x = (self.vel_x + ax.clamp(-4.0, 4.0)).clamp(-6.0, 6.0);
+        self.vel_y = (self.vel_y + ay.clamp(-4.0, 4.0)).clamp(-6.0, 6.0);
+        self.wake((0.45 + mag * 0.45).min(1.0));
+    }
+
+    pub fn wake(&mut self, level: f32) {
+        self.energy = self.energy.max(level.clamp(0.0, 1.0));
+    }
+
+    pub fn should_step_fluid(&self) -> bool {
+        self.energy >= Self::SLEEP_THRESHOLD
+    }
+
+    #[cfg(test)]
+    pub fn is_settled(&self) -> bool {
+        !self.should_step_fluid()
+            && self.tilt_x.abs() < 0.002
+            && self.tilt_y.abs() < 0.002
+            && self.vel_x.hypot(self.vel_y) < 0.004
+    }
+
+    pub fn step(&mut self, dt: f32, omega: f32) {
+        let safe_dt = dt.clamp(0.0, 0.05);
+        let d_omega = (omega - self.prev_omega).abs();
+        self.prev_omega = omega;
+        if d_omega > 0.03 {
+            self.wake((d_omega * 0.85).min(1.0));
+        }
+
+        let k = 38.0f32;
+        let c = 7.2f32;
+        let ax = -k * self.tilt_x - c * self.vel_x;
+        let ay = -k * self.tilt_y - c * self.vel_y;
+        self.vel_x += ax * safe_dt;
+        self.vel_y += ay * safe_dt;
+        self.tilt_x = (self.tilt_x + self.vel_x * safe_dt).clamp(-0.95, 0.95);
+        self.tilt_y = (self.tilt_y + self.vel_y * safe_dt).clamp(-0.95, 0.95);
+
+        let speed = self.vel_x.hypot(self.vel_y);
+        if speed > 0.025 {
+            self.energy = self.energy.max((speed * 0.7).min(1.0));
+        } else {
+            self.energy *= (-safe_dt / 1.15).exp();
+            if self.energy < Self::SLEEP_THRESHOLD {
+                self.energy = 0.0;
+                self.tilt_x = 0.0;
+                self.tilt_y = 0.0;
+                self.vel_x = 0.0;
+                self.vel_y = 0.0;
+            }
+        }
+    }
 }
 
 pub struct PlatterMotor {
@@ -137,6 +265,13 @@ impl PlatterMotor {
 
     pub fn is_settled(&self) -> bool {
         !self.is_powered && self.norm_speed.abs() < 0.002 && self.visual_omega.abs() < 0.004
+    }
+
+    pub fn is_steady_speed(&self) -> bool {
+        let target_norm = if self.is_powered { 1.0 } else { 0.0 };
+        let target_omega = self.preset.omega_rad_s();
+        (self.norm_speed - target_norm).abs() < 0.01
+            && (self.current_target_omega - target_omega).abs() < 0.01
     }
 
     pub fn step(&mut self, dt: f32) {
@@ -324,8 +459,8 @@ impl TonearmKinematics {
 }
 
 /// Compute tight dynamic OBB quad (4 vertices as [x, y] pairs, triangle-strip order) enclosing
-/// the naked J-curve tonearm and its 3-tier bottom-right elevation shadows.
-pub fn compute_tonearm_obb(arm_angle: f32, lift_height: f32) -> [[f32; 2]; 4] {
+/// the J-curve tonearm, 3-tier shadows, and (when `has_plinth`) anti-skate/cueing/rest hardware.
+pub fn compute_tonearm_obb(arm_angle: f32, lift_height: f32, has_plinth: bool) -> [[f32; 2]; 4] {
     let dx = -arm_angle.sin();
     let dy = -arm_angle.cos();
     let px = -dy;
@@ -373,6 +508,12 @@ pub fn compute_tonearm_obb(arm_angle: f32, lift_height: f32) -> [[f32; 2]; 4] {
         PIVOT_Y - dy * ARM_REAR * zs + sy,
         0.055 + blur_pad,
     );
+    if has_plinth {
+        test(ANTI_SKATE_X, ANTI_SKATE_Y, ANTI_SKATE_R + 0.045);
+        test(CUE_BASE_X, CUE_BASE_Y, 0.055);
+        test(CUE_BASE_X + 0.05, CUE_BASE_Y, 0.055);
+        test(REST_X, REST_Y, 0.065);
+    }
 
     [
         [PIVOT_X + dx * min_u + px * min_v, PIVOT_Y + dy * min_u + py * min_v],
