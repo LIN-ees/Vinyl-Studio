@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
+use windows::Win32::System::Threading::GetCurrentProcessId;
 
 pub const MIN_LOGICAL_SIZE: u32 = 160;
 pub const MAX_LOGICAL_SIZE: u32 = 520;
@@ -125,6 +127,8 @@ pub struct WidgetConfig {
     pub click_through_locked: bool,
     pub adaptive_30fps: bool,
     pub ignored_sources: Vec<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for WidgetConfig {
@@ -140,36 +144,77 @@ impl Default for WidgetConfig {
             click_through_locked: false,
             adaptive_30fps: true,
             ignored_sources: Vec::new(),
+            extra: serde_json::Map::new(),
         }
     }
 }
 
 impl WidgetConfig {
     pub fn path() -> PathBuf {
+        if let Some(ov) = std::env::var_os("VINYL_WIDGET_CONFIG") {
+            if !ov.is_empty() {
+                return PathBuf::from(ov);
+            }
+        }
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         base.join("VinylStudio").join("widget.json")
     }
 
+    pub fn load_from(path: &Path) -> Self {
+        for attempt in 0..3 {
+            match std::fs::read_to_string(path) {
+                Ok(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Self::default();
+                    }
+                    let mut cfg: Self = serde_json::from_str(trimmed).unwrap_or_default();
+                    cfg.size_logical = cfg.size_logical.clamp(MIN_LOGICAL_SIZE, MAX_LOGICAL_SIZE);
+                    return cfg;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+                Err(_) if attempt < 2 => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => return Self::default(),
+            }
+        }
+        Self::default()
+    }
+
     pub fn load() -> Self {
-        let p = Self::path();
-        let Ok(raw) = std::fs::read_to_string(p) else {
-            return Self::default();
-        };
-        let mut cfg: Self = serde_json::from_str(&raw).unwrap_or_default();
-        cfg.size_logical = cfg.size_logical.clamp(MIN_LOGICAL_SIZE, MAX_LOGICAL_SIZE);
-        cfg
+        Self::load_from(&Self::path())
+    }
+
+    pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let pid = unsafe { GetCurrentProcessId() };
+        let tmp = path.with_extension(format!("{pid}.tmp"));
+        std::fs::write(&tmp, json)?;
+        let mut last_err: Option<std::io::Error> = None;
+        for attempt in 0..3 {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_err = Some(e);
+                    if attempt < 2 {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
     }
 
     pub fn save(&self) {
-        let p = Self::path();
-        if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(p, json);
-        }
+        let _ = self.save_to(&Self::path());
     }
 }
 

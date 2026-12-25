@@ -12,6 +12,17 @@ import { DEMO_ALBUMS, renderAlbumCover, type DemoAlbum } from './albums.ts';
 
 declare global {
   interface Window {
+    __VINYL_WIDGET_INIT__?: {
+      finish?: VinylFinish;
+      plinth?: string;
+      speedPreset?: VisualSpeedPreset;
+    };
+    chrome?: {
+      webview?: {
+        postMessage: (msg: string) => void;
+        addEventListener: (type: 'message', listener: (ev: { data: unknown }) => void) => void;
+      };
+    };
     __VINYL_BENCH__?: {
       getGpuInfo: () => { vendor: string; renderer: string; hasTimerQuery: boolean };
       runMode: (opts: {
@@ -83,7 +94,7 @@ function loadPrefs(): StudioPrefs {
     const crackle = typeof parsed.crackle === 'number' && Number.isFinite(parsed.crackle)
       ? Math.max(0, Math.min(1, parsed.crackle))
       : DEFAULT_PREFS.crackle;
-    return {
+    const loaded: StudioPrefs = {
       albumId: albumOk ? parsed.albumId! : DEFAULT_PREFS.albumId,
       finish: parsed.finish && VALID_FINISHES.has(parsed.finish) ? parsed.finish : DEFAULT_PREFS.finish,
       plinth: parsed.plinth && VALID_PLINTHS.has(parsed.plinth) ? parsed.plinth : DEFAULT_PREFS.plinth,
@@ -93,8 +104,22 @@ function loadPrefs(): StudioPrefs {
       crackle,
       hifiBypass: typeof parsed.hifiBypass === 'boolean' ? parsed.hifiBypass : DEFAULT_PREFS.hifiBypass,
     };
+    const init = window.__VINYL_WIDGET_INIT__;
+    if (init) {
+      if (init.finish && VALID_FINISHES.has(init.finish)) loaded.finish = init.finish;
+      if (init.plinth && VALID_PLINTHS.has(init.plinth)) loaded.plinth = init.plinth;
+      if (init.speedPreset && VALID_SPEEDS.has(init.speedPreset)) loaded.speedPreset = init.speedPreset;
+    }
+    return loaded;
   } catch {
-    return { ...DEFAULT_PREFS };
+    const fallback = { ...DEFAULT_PREFS };
+    const init = window.__VINYL_WIDGET_INIT__;
+    if (init) {
+      if (init.finish && VALID_FINISHES.has(init.finish)) fallback.finish = init.finish;
+      if (init.plinth && VALID_PLINTHS.has(init.plinth)) fallback.plinth = init.plinth;
+      if (init.speedPreset && VALID_SPEEDS.has(init.speedPreset)) fallback.speedPreset = init.speedPreset;
+    }
+    return fallback;
   }
 }
 
@@ -106,6 +131,20 @@ function savePrefs(): void {
   } catch {
     // Ignore quota / privacy mode failures
   }
+}
+
+function notifyStudioHost(): void {
+  if (isBench) return;
+  const wv = window.chrome?.webview;
+  if (!wv) return;
+  wv.postMessage(
+    JSON.stringify({
+      type: 'sync_config',
+      finish: prefs.finish,
+      plinth: prefs.plinth,
+      speedPreset: prefs.speedPreset,
+    }),
+  );
 }
 
 const canvas = document.getElementById('vinyl-canvas') as HTMLCanvasElement;
@@ -229,7 +268,7 @@ function syncProgress(progress: number): void {
   progressHit.setAttribute('aria-valuenow', String(Math.round(pct)));
 }
 
-function selectAlbum(album: DemoAlbum, applyFinish = true, crossfade = true): void {
+function selectAlbum(album: DemoAlbum, applyFinish = true, crossfade = true, notify = false): void {
   const idx = DEMO_ALBUMS.findIndex((a) => a.id === album.id);
   if (idx >= 0) activeAlbumIndex = idx;
   prefs.albumId = album.id;
@@ -255,11 +294,14 @@ function selectAlbum(album: DemoAlbum, applyFinish = true, crossfade = true): vo
     btn.classList.toggle('active', (btn as HTMLElement).dataset.id === album.id);
   });
   savePrefs();
+  if (applyFinish && notify) {
+    notifyStudioHost();
+  }
 }
 
 function stepAlbum(delta: number): void {
   const next = (activeAlbumIndex + delta + DEMO_ALBUMS.length) % DEMO_ALBUMS.length;
-  selectAlbum(DEMO_ALBUMS[next], true, true);
+  selectAlbum(DEMO_ALBUMS[next], true, true, true);
 }
 
 // Populate circular vinyl album thumbnails
@@ -274,7 +316,7 @@ for (const album of DEMO_ALBUMS) {
   img.src = thumb.toDataURL('image/png');
   img.alt = album.title;
   btn.appendChild(img);
-  btn.addEventListener('click', () => selectAlbum(album, true, true));
+  btn.addEventListener('click', () => selectAlbum(album, true, true, true));
   albumGroup.appendChild(btn);
 }
 
@@ -348,17 +390,19 @@ for (const b of finishBtns) {
     turntable.setFinish(f);
     syncFinishButtons(f);
     savePrefs();
+    notifyStudioHost();
   });
 }
 btnShake.addEventListener('click', () => turntable.shake());
 
 // Stage plinth & backdrop cards
-function applyPlinth(plinth: string): void {
+function applyPlinth(plinth: string, notify = true): void {
   prefs.plinth = plinth;
   document.body.dataset.plinth = plinth;
   turntable.setHasPlinth(plinth !== 'naked');
   syncPlinthButtons(plinth);
   savePrefs();
+  if (notify) notifyStudioHost();
 }
 function applyBackdrop(backdrop: string): void {
   prefs.backdrop = backdrop;
@@ -367,7 +411,7 @@ function applyBackdrop(backdrop: string): void {
   savePrefs();
 }
 for (const b of plinthBtns) {
-  b.addEventListener('click', () => applyPlinth(b.dataset.plinth || 'naked'));
+  b.addEventListener('click', () => applyPlinth(b.dataset.plinth || 'naked', true));
 }
 for (const b of backdropBtns) {
   b.addEventListener('click', () => applyBackdrop(b.dataset.backdrop || 'studio'));
@@ -381,6 +425,7 @@ for (const b of speedBtns) {
     turntable.setSpeedPreset(p);
     syncSpeedButtons(p);
     savePrefs();
+    notifyStudioHost();
   });
 }
 
@@ -563,21 +608,25 @@ window.addEventListener('keydown', (e) => {
     turntable.setFinish('classic');
     syncFinishButtons('classic');
     savePrefs();
+    notifyStudioHost();
   } else if (e.key === '2') {
     prefs.finish = 'liquid';
     turntable.setFinish('liquid');
     syncFinishButtons('liquid');
     savePrefs();
+    notifyStudioHost();
   } else if (e.key === '3') {
     prefs.finish = 'holo_glitter';
     turntable.setFinish('holo_glitter');
     syncFinishButtons('holo_glitter');
     savePrefs();
+    notifyStudioHost();
   } else if (e.key === '4') {
     prefs.finish = 'pearl';
     turntable.setFinish('pearl');
     syncFinishButtons('pearl');
     savePrefs();
+    notifyStudioHost();
   } else if (key === 's' && turntable.renderer.finish === 'liquid') {
     turntable.shake();
   }
@@ -624,9 +673,49 @@ if (!isBench) {
   syncSpeedButtons(prefs.speedPreset);
 
   const initialAlbum = DEMO_ALBUMS[activeAlbumIndex] ?? DEMO_ALBUMS[3];
-  selectAlbum(initialAlbum, false, false);
+  selectAlbum(initialAlbum, false, false, false);
   turntable.setFinish(prefs.finish);
   syncFinishButtons(prefs.finish);
+
+  const wv = window.chrome?.webview;
+  if (wv) {
+    wv.addEventListener('message', (ev) => {
+      const msg = (typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data) as {
+        type?: string;
+        finish?: VinylFinish;
+        plinth?: string;
+        speedPreset?: VisualSpeedPreset;
+      };
+      if (msg?.type !== 'widget_config') return;
+      if (msg.finish && VALID_FINISHES.has(msg.finish) && msg.finish !== prefs.finish) {
+        prefs.finish = msg.finish;
+        turntable.setFinish(msg.finish);
+        syncFinishButtons(msg.finish);
+      }
+      if (msg.plinth && VALID_PLINTHS.has(msg.plinth) && msg.plinth !== prefs.plinth) {
+        applyPlinth(msg.plinth, false);
+      }
+      if (msg.speedPreset && VALID_SPEEDS.has(msg.speedPreset) && msg.speedPreset !== prefs.speedPreset) {
+        prefs.speedPreset = msg.speedPreset;
+        turntable.setSpeedPreset(msg.speedPreset);
+        syncSpeedButtons(msg.speedPreset);
+      }
+      savePrefs();
+      wv.postMessage(
+        JSON.stringify({
+          type: 'dom_synced',
+          finish: prefs.finish,
+          plinth: prefs.plinth,
+          speedPreset: prefs.speedPreset,
+        }),
+      );
+    });
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        wv.postMessage(JSON.stringify({ type: 'studio_ready' }));
+      });
+    });
+  }
 } else {
   turntable.setFrozenForBench(true);
   loadBenchAlbum(DEMO_ALBUMS[0].id);

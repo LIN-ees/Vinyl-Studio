@@ -17,6 +17,25 @@ pub fn decode_default_cover_rgba() -> (u32, Vec<u8>) {
     crop_cover_square_rgba(&img, 512)
 }
 
+pub fn attach_parent_console_if_cli() {
+    if env::args().len() <= 1 {
+        return;
+    }
+    unsafe {
+        use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
+        use windows::Win32::System::Console::{
+            AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+        };
+        let already_redirected = match GetStdHandle(STD_OUTPUT_HANDLE) {
+            Ok(h) if !h.is_invalid() => GetFileType(h) != FILE_TYPE_UNKNOWN,
+            _ => false,
+        };
+        if !already_redirected {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
 pub fn emit(line: &str) {
     println!("{line}");
     let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -322,11 +341,12 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
                 }
                 SmtcEvent::CoverRgba { size, rgba, palette } => {
                     emit(&format!(
-                        "[+{:.0}ms] COVER_RGBA size={size} bytes={} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2})",
+                        "[+{:.0}ms] COVER_RGBA size={size} bytes={} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2}) rim=({:.2},{:.2},{:.2})",
                         t0.elapsed().as_secs_f64() * 1000.0,
                         rgba.len(),
                         palette.base_tint[0], palette.base_tint[1], palette.base_tint[2],
                         palette.swirl_accent[0], palette.swirl_accent[1], palette.swirl_accent[2],
+                        palette.rim_highlight[0], palette.rim_highlight[1], palette.rim_highlight[2],
                     ));
                     saw_cover = true;
                 }

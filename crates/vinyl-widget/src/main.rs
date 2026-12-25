@@ -8,17 +8,17 @@ mod physics;
 mod renderer;
 mod shaders;
 mod smtc;
+mod studio_ipc;
 #[cfg(test)]
 mod tests;
 mod win32_shell;
 
-use std::env;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bench_runner::{
-    decode_default_cover_rgba, emit, parse_cli, run_render_audit, run_smtc_live_test, BenchAction,
-    BenchRunner, BenchStage, CliOpts,
+    attach_parent_console_if_cli, decode_default_cover_rgba, emit, parse_cli, run_render_audit,
+    run_smtc_live_test, BenchAction, BenchRunner, BenchStage, CliOpts,
 };
 use config::{
     resolve_window_pos, FinishKind, PlinthKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE,
@@ -35,13 +35,10 @@ use win32_shell::{
     TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL, CMD_NEXT,
     CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE,
     CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
-    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST, WM_MENU_ACTION,
+    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST,
+    WM_CONFIG_SYNC_FWD, WM_MENU_ACTION,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_UNKNOWN};
-use windows::Win32::System::Console::{
-    AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
-};
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -61,25 +58,11 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
-fn attach_parent_console_if_cli() {
-    if env::args().len() <= 1 {
-        return;
-    }
-    unsafe {
-        let already_redirected = match GetStdHandle(STD_OUTPUT_HANDLE) {
-            Ok(h) if !h.is_invalid() => GetFileType(h) != FILE_TYPE_UNKNOWN,
-            _ => false,
-        };
-        if !already_redirected {
-            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
-        }
-    }
-}
-
 enum WidgetEvent {
     Smtc(SmtcEvent),
     MenuCmd(usize),
     CaptureLost,
+    ConfigReload,
 }
 
 static MENU_PROXY: std::sync::OnceLock<EventLoopProxy<WidgetEvent>> = std::sync::OnceLock::new();
@@ -93,15 +76,15 @@ extern "system" fn menu_forward_subclass(
     _data: usize,
 ) -> LRESULT {
     if msg == WM_MENU_ACTION {
-        if let Some(p) = MENU_PROXY.get() {
-            let _ = p.send_event(WidgetEvent::MenuCmd(wparam.0));
-        }
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::MenuCmd(wparam.0)); }
         return LRESULT(0);
     }
     if msg == WM_CAPTURE_LOST {
-        if let Some(p) = MENU_PROXY.get() {
-            let _ = p.send_event(WidgetEvent::CaptureLost);
-        }
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::CaptureLost); }
+        return LRESULT(0);
+    }
+    if msg == WM_CONFIG_SYNC_FWD {
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ConfigReload); }
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -215,6 +198,7 @@ impl WidgetApp {
         self.draw_now();
         if !self.cli.bench_mode {
             self.cfg.save();
+            studio_ipc::notify_studio_config_changed();
         }
     }
 
@@ -226,7 +210,32 @@ impl WidgetApp {
         self.draw_now();
         if !self.cli.bench_mode {
             self.cfg.save();
+            studio_ipc::notify_studio_config_changed();
         }
+    }
+
+    /// Silent sync handler for Studio -> Widget IPC: never saves back or re-notifies Studio.
+    fn apply_synced_config(&mut self) {
+        let next = WidgetConfig::load();
+        if next.finish != self.cfg.finish {
+            self.cfg.finish = next.finish;
+            if let Some(ref mut r) = self.renderer { r.set_finish(next.finish); }
+            if next.finish == FinishKind::Liquid { self.gravity.wake(1.0); }
+        }
+        if next.plinth != self.cfg.plinth {
+            self.cfg.plinth = next.plinth;
+            if let Some(ref mut r) = self.renderer { r.set_plinth(next.plinth); }
+        }
+        if next.speed_preset != self.cfg.speed_preset {
+            self.cfg.speed_preset = next.speed_preset;
+            self.motor.set_preset(next.speed_preset);
+        }
+        self.sync_shell_state();
+        self.draw_now();
+        emit(&format!(
+            "IPC_SYNC_APPLIED finish={:?} plinth={:?} speed={:?}",
+            self.cfg.finish, self.cfg.plinth, self.cfg.speed_preset
+        ));
     }
 
     fn resize_logical(&mut self, next_logical: u32) {
@@ -315,19 +324,18 @@ impl WidgetApp {
         }
     }
 
+    fn set_speed(&mut self, preset: SpeedPreset) {
+        self.cfg.speed_preset = preset;
+        self.motor.set_preset(preset);
+        self.cfg.save();
+        studio_ipc::notify_studio_config_changed();
+    }
+
     fn handle_menu_cmd(&mut self, cmd: usize, event_loop: &ActiveEventLoop) {
         match cmd {
             CMD_PLAY_PAUSE => self.toggle_play(),
-            CMD_PREV => {
-                if let Some(ref smtc) = self.smtc {
-                    smtc.send(SmtcCommand::Previous);
-                }
-            }
-            CMD_NEXT => {
-                if let Some(ref smtc) = self.smtc {
-                    smtc.send(SmtcCommand::Next);
-                }
-            }
+            CMD_PREV => if let Some(ref s) = self.smtc { s.send(SmtcCommand::Previous); },
+            CMD_NEXT => if let Some(ref s) = self.smtc { s.send(SmtcCommand::Next); },
             CMD_FINISH_CLASSIC => self.set_finish(FinishKind::Classic),
             CMD_FINISH_LIQUID => self.set_finish(FinishKind::Liquid),
             CMD_FINISH_HOLO => self.set_finish(FinishKind::Holo),
@@ -336,21 +344,9 @@ impl WidgetApp {
             CMD_PLINTH_ALUMINUM => self.set_plinth(PlinthKind::Aluminum),
             CMD_PLINTH_WALNUT => self.set_plinth(PlinthKind::Walnut),
             CMD_PLINTH_ACRYLIC => self.set_plinth(PlinthKind::Acrylic),
-            CMD_SPEED_6 => {
-                self.cfg.speed_preset = SpeedPreset::Ambient;
-                self.motor.set_preset(SpeedPreset::Ambient);
-                self.cfg.save();
-            }
-            CMD_SPEED_12 => {
-                self.cfg.speed_preset = SpeedPreset::Gentle;
-                self.motor.set_preset(SpeedPreset::Gentle);
-                self.cfg.save();
-            }
-            CMD_SPEED_33 => {
-                self.cfg.speed_preset = SpeedPreset::Realistic;
-                self.motor.set_preset(SpeedPreset::Realistic);
-                self.cfg.save();
-            }
+            CMD_SPEED_6 => self.set_speed(SpeedPreset::Ambient),
+            CMD_SPEED_12 => self.set_speed(SpeedPreset::Gentle),
+            CMD_SPEED_33 => self.set_speed(SpeedPreset::Realistic),
             CMD_SIZE_200 => self.resize_logical(200),
             CMD_SIZE_260 => self.resize_logical(260),
             CMD_SIZE_360 => self.resize_logical(360),
@@ -372,7 +368,7 @@ impl WidgetApp {
                 }
                 self.cfg.save();
             }
-            CMD_OPEN_STUDIO => emit("OPEN_STUDIO_PLACEHOLDER (Cut 3 will launch on-demand WebView2)"),
+            CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
             CMD_QUIT => {
                 if let Some(ref smtc) = self.smtc {
                     smtc.send(SmtcCommand::Shutdown);
@@ -412,7 +408,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         };
 
         let attrs = WindowAttributes::default()
-            .with_title("Vinyl Studio")
+            .with_title(studio_ipc::WIDGET_WND_TITLE)
             .with_inner_size(PhysicalSize::new(phys_size, phys_size))
             .with_position(PhysicalPosition::new(x, y))
             .with_decorations(false)
@@ -456,6 +452,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         apply_click_through_style(hwnd, self.cfg.click_through_locked && !self.cli.bench_mode);
 
         let win_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        emit(&format!("WIDGET_READY hwnd=0x{:X} pid={}", hwnd.0 as usize, std::process::id()));
         emit(&format!(
             "HOST_INFO pid={} dpi={} scale={:.3} phys={}x{} logical={} finish={:?} plinth={:?}",
             std::process::id(), win_dpi, win_dpi as f64 / 96.0, phys_size, phys_size,
@@ -554,6 +551,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             }
             WidgetEvent::MenuCmd(cmd) => self.handle_menu_cmd(cmd, event_loop),
             WidgetEvent::CaptureLost => { self.cancel_drag(false); }
+            WidgetEvent::ConfigReload => { self.apply_synced_config(); }
         }
     }
 

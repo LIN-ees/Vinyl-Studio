@@ -14,7 +14,7 @@ use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP,
     NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -35,6 +35,7 @@ use crate::physics::hit_test_ndc;
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 pub const WM_MENU_ACTION: u32 = WM_APP + 2;
 pub const WM_CAPTURE_LOST: u32 = WM_APP + 3;
+pub const WM_CONFIG_SYNC_FWD: u32 = WM_APP + 4;
 
 // Menu command IDs
 pub const CMD_PLAY_PAUSE: usize = 101;
@@ -271,7 +272,7 @@ pub fn show_context_menu(hwnd: HWND) {
         let lock_f = if st.click_through_locked { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | top_f, CMD_TOGGLE_TOPMOST, w!("Always on Top"));
         let _ = AppendMenuW(menu, MF_STRING | lock_f, CMD_TOGGLE_LOCK, w!("Lock Click-Through"));
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio... (Cut 3)"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
 
@@ -304,6 +305,14 @@ extern "system" fn widget_subclass_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if msg == crate::studio_ipc::sync_message_id() {
+        if wparam.0 != unsafe { GetCurrentProcessId() } as usize {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CONFIG_SYNC_FWD, WPARAM(0), LPARAM(0));
+            }
+        }
+        return LRESULT(0);
+    }
     match msg {
         WM_NCHITTEST => {
             if CLICK_THROUGH_LOCKED.load(Ordering::Relaxed) {

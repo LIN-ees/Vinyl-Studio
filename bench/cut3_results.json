@@ -1,0 +1,111 @@
+{
+  "timestamp": "2026-12-26T00:53:58",
+  "widget_exe_bytes": 6847488,
+  "studio_exe_bytes": 391680,
+  "line_counts": {
+    "widget_main_rs": 793,
+    "widget_renderer_mod_rs": 797,
+    "studio_main_rs": 750,
+    "studio_sync_rs": 299
+  },
+  "pre_widget_stats": {
+    "n": 8,
+    "proc_count_med": 1,
+    "priv_ws_med_mb": 98.17,
+    "priv_ws_peak_mb": 98.36,
+    "priv_commit_med_mb": 126.11,
+    "priv_commit_peak_mb": 126.14,
+    "total_ws_med_mb": 141.66,
+    "ded_vram_med_mb": 0.0,
+    "shr_vram_med_mb": 82.65,
+    "shr_vram_peak_mb": 82.65,
+    "cpu_core_avg_pct": 2.22,
+    "cpu_sys_avg_pct": 0.07,
+    "gpu_3d_avg_pct": 2.46,
+    "gpu_all_avg_pct": 2.46
+  },
+  "open_studio_tree_count": 7,
+  "open_studio_stats": {
+    "n": 6,
+    "proc_count_med": 7,
+    "priv_ws_med_mb": 268.09,
+    "priv_ws_peak_mb": 271.3,
+    "priv_commit_med_mb": 332.06,
+    "priv_commit_peak_mb": 333.16,
+    "total_ws_med_mb": 568.18,
+    "ded_vram_med_mb": 0.0,
+    "shr_vram_med_mb": 96.78,
+    "shr_vram_peak_mb": 96.78,
+    "cpu_core_avg_pct": 8.67,
+    "cpu_sys_avg_pct": 0.27,
+    "gpu_3d_avg_pct": 0.0,
+    "gpu_all_avg_pct": 0.0
+  },
+  "post_widget_stats": {
+    "n": 8,
+    "proc_count_med": 1,
+    "priv_ws_med_mb": 100.57,
+    "priv_ws_peak_mb": 100.57,
+    "priv_commit_med_mb": 127.86,
+    "priv_commit_peak_mb": 127.86,
+    "total_ws_med_mb": 144.22,
+    "ded_vram_med_mb": 0.0,
+    "shr_vram_med_mb": 82.85,
+    "shr_vram_peak_mb": 82.85,
+    "cpu_core_avg_pct": 4.0,
+    "cpu_sys_avg_pct": 0.13,
+    "gpu_3d_avg_pct": 4.52,
+    "gpu_all_avg_pct": 4.52
+  },
+  "ws_delta_mb": 2.4,
+  "vram_delta_mb": 0.2,
+  "pre_wv2_dlls": [],
+  "post_wv2_dlls": [],
+  "launch_wall_ms": 2010.5,
+  "teardown_ms": 839.2,
+  "rem_studio_pids": [],
+  "rem_scoped_wv2_pids": [],
+  "studio_log": [
+    "STUDIO_BOOT pid=29916 dist=G:\\Vinyl-Studio\\apps\\lookdev-studio\\dist user_data=C:\\Users\\ROG\\AppData\\Local\\Temp\\vinyl_cut3_verify_siv_zkee\\wv2_profile",
+    "STUDIO_READY hwnd=0x65033A pid=29916 first_frame_ms=1530.06",
+    "STUDIO_SYNC_OUT finish=pearl plinth=naked speed=ambient notified_widget=true",
+    "STUDIO_SYNC_OUT finish=pearl plinth=walnut speed=ambient notified_widget=true",
+    "STUDIO_SYNC_OUT finish=pearl plinth=walnut speed=gentle notified_widget=true",
+    "STUDIO_SYNC_IN finish=classic plinth=walnut speed=gentle",
+    "STUDIO_DOM_SYNCED finish=classic plinth=walnut speed=gentle",
+    "STUDIO_SYNC_IN finish=classic plinth=aluminum speed=gentle",
+    "STUDIO_DOM_SYNCED finish=classic plinth=aluminum speed=gentle",
+    "STUDIO_CLOSING_GRACEFUL",
+    "STUDIO_EXIT_CLEAN"
+  ],
+  "final_widget_json": {
+    "x": 120,
+    "y": 120,
+    "size_logical": 280,
+    "finish": "classic",
+    "plinth": "aluminum",
+    "speed_preset": "gentle",
+    "always_on_top": true,
+    "click_through_locked": false,
+    "adaptive_30fps": true,
+    "ignored_sources": [
+      "msedge.exe"
+    ],
+    "future_flag": {
+      "nested": 42
+    }
+  },
+  "gates": {
+    "studio_launched": true,
+    "single_instance_ok": true,
+    "sync_studio_to_widget_ok": true,
+    "sync_widget_to_studio_ok": true,
+    "unknown_keys_preserved": true,
+    "graceful_exit_within_15s": true,
+    "graceful_exit_within_5s_target": true,
+    "widget_zero_wv2_dlls_pre_and_post": true,
+    "widget_ws_delta_le_2mb": false,
+    "widget_vram_delta_le_1mb": true,
+    "widget_post_idle_gpu_zero": false
+  }
+}

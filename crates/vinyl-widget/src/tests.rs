@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::{FinishKind, PlinthKind, SpeedPreset};
+use crate::config::{FinishKind, PlinthKind, SpeedPreset, WidgetConfig};
 use crate::drag::DragState;
 use crate::palette::{extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab};
 use crate::physics::{
@@ -279,4 +279,83 @@ fn drag_cancel_stops_tracking_and_suppresses_trailing_click() {
     let click_end = drag.on_left_up();
     assert!(!click_end.was_drag);
     assert_eq!(click_end.final_pos, None);
+}
+
+fn temp_widget_cfg_path(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!("vinyl_wcfg_test_{tag}_{nanos}"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("widget.json")
+}
+
+#[test]
+fn config_atomic_save_and_load_roundtrip() {
+    let p = temp_widget_cfg_path("roundtrip");
+    let cfg = WidgetConfig {
+        x: Some(123),
+        y: Some(456),
+        size_logical: 320,
+        finish: FinishKind::Pearl,
+        plinth: PlinthKind::Walnut,
+        speed_preset: SpeedPreset::Gentle,
+        always_on_top: false,
+        click_through_locked: false,
+        adaptive_30fps: true,
+        ignored_sources: vec!["msedge.exe".to_string()],
+        extra: serde_json::Map::new(),
+    };
+    cfg.save_to(&p).unwrap();
+    let loaded = WidgetConfig::load_from(&p);
+    assert_eq!(loaded.x, Some(123));
+    assert_eq!(loaded.y, Some(456));
+    assert_eq!(loaded.size_logical, 320);
+    assert_eq!(loaded.finish, FinishKind::Pearl);
+    assert_eq!(loaded.plinth, PlinthKind::Walnut);
+    assert_eq!(loaded.speed_preset, SpeedPreset::Gentle);
+    assert!(!loaded.always_on_top);
+    assert_eq!(loaded.ignored_sources, vec!["msedge.exe"]);
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    assert!(!tmp.exists(), "leftover tmp file should not exist");
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn config_load_handles_missing_and_corrupt_json() {
+    let p = temp_widget_cfg_path("corrupt");
+    assert_eq!(WidgetConfig::load_from(&p).size_logical, 260);
+    std::fs::write(&p, "").unwrap();
+    assert_eq!(WidgetConfig::load_from(&p).finish, FinishKind::Holo);
+    std::fs::write(&p, "{not valid json").unwrap();
+    assert_eq!(WidgetConfig::load_from(&p).plinth, PlinthKind::None);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn config_load_from_minimal_three_key_json_fills_defaults() {
+    let p = temp_widget_cfg_path("minimal");
+    std::fs::write(&p, r#"{"finish":"liquid","plinth":"acrylic","speed_preset":"realistic"}"#).unwrap();
+    let cfg = WidgetConfig::load_from(&p);
+    assert_eq!(cfg.finish, FinishKind::Liquid);
+    assert_eq!(cfg.plinth, PlinthKind::Acrylic);
+    assert_eq!(cfg.speed_preset, SpeedPreset::Realistic);
+    assert_eq!(cfg.size_logical, 260);
+    assert!(cfg.always_on_top);
+    assert!(cfg.adaptive_30fps);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn config_roundtrip_preserves_unknown_future_keys() {
+    let p = temp_widget_cfg_path("future_keys");
+    std::fs::write(&p, r#"{"finish":"holo","future_flag":{"nested":42}}"#).unwrap();
+    let mut cfg = WidgetConfig::load_from(&p);
+    cfg.finish = FinishKind::Classic;
+    cfg.save_to(&p).unwrap();
+    let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    assert_eq!(raw["finish"], "classic");
+    assert_eq!(raw["future_flag"]["nested"], 42);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
 }

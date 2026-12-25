@@ -386,7 +386,7 @@ where
                                         let palette = extract_vinyl_palette(&rgba, out_size, out_size);
                                         let oklab_ms = t_pal.elapsed().as_secs_f64() * 1000.0;
                                         println!(
-                                            "SMTC_COVER_DECODED app={} raw_w={rw} raw_h={rh} out_size={out_size} bytes={} fmt={fmt} decode_ms={dec_ms:.2} crop_ms={crop_ms:.2} oklab_ms={oklab_ms:.2} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2})",
+                                            "SMTC_COVER_DECODED app={} raw_w={rw} raw_h={rh} out_size={out_size} bytes={} fmt={fmt} decode_ms={dec_ms:.2} crop_ms={crop_ms:.2} oklab_ms={oklab_ms:.2} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2}) rim=({:.2},{:.2},{:.2})",
                                             active.app_id,
                                             bytes.len(),
                                             palette.base_tint[0],
@@ -395,6 +395,9 @@ where
                                             palette.swirl_accent[0],
                                             palette.swirl_accent[1],
                                             palette.swirl_accent[2],
+                                            palette.rim_highlight[0],
+                                            palette.rim_highlight[1],
+                                            palette.rim_highlight[2],
                                         );
                                         if !*dumped {
                                             if let Some(ref p) = dump_cover_path {
