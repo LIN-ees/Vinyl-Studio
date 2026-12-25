@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bench_runner;
 mod config;
 mod physics;
 mod renderer;
@@ -8,16 +9,19 @@ mod smtc;
 mod win32_shell;
 
 use std::env;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bench_runner::{
+    decode_default_cover_rgba, emit, parse_cli, run_render_audit, run_smtc_live_test, BenchAction,
+    BenchRunner, CliOpts,
+};
 use config::{
     resolve_window_pos, FinishKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
-use physics::{angle_for_progress, PlatterMotor, TonearmKinematics};
+use physics::{PlatterMotor, TonearmKinematics};
 use renderer::VinylRenderer;
-use smtc::{crop_cover_square_rgba, spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
+use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use win32_shell::{
     acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
     set_hit_test_state, set_menu_state, show_context_menu, MenuState, SingleInstanceGuard,
@@ -49,13 +53,6 @@ use winit::platform::windows::WindowAttributesExtWindows;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
-const DEFAULT_PRISM_PNG: &[u8] = include_bytes!("../assets/default_cover_prism.png");
-
-fn decode_default_cover_rgba() -> (u32, Vec<u8>) {
-    let img = image::load_from_memory(DEFAULT_PRISM_PNG).expect("embedded PRISM PNG");
-    crop_cover_square_rgba(&img, 512)
-}
-
 fn attach_parent_console_if_cli() {
     if env::args().len() <= 1 {
         return;
@@ -69,11 +66,6 @@ fn attach_parent_console_if_cli() {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
-}
-
-fn emit(line: &str) {
-    println!("{line}");
-    let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 
 enum WidgetEvent {
@@ -98,74 +90,6 @@ extern "system" fn menu_forward_subclass(
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-}
-
-struct CliOpts {
-    render_audit_dir: Option<PathBuf>,
-    smtc_live_test: bool,
-    dump_smtc_cover: Option<PathBuf>,
-    bench_mode: bool,
-    bench_phys_size: Option<u32>,
-    bench_pos: Option<(i32, i32)>,
-    bench_finish: Option<FinishKind>,
-    bench_spin60_sec: u64,
-    bench_spin30_sec: u64,
-    bench_idle_sec: u64,
-    cold_only: bool,
-}
-
-fn parse_cli() -> CliOpts {
-    let mut opts = CliOpts {
-        render_audit_dir: None,
-        smtc_live_test: false,
-        dump_smtc_cover: None,
-        bench_mode: false,
-        bench_phys_size: None,
-        bench_pos: None,
-        bench_finish: None,
-        bench_spin60_sec: 20,
-        bench_spin30_sec: 0,
-        bench_idle_sec: 20,
-        cold_only: false,
-    };
-    let mut it = env::args().skip(1);
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--render-audit" => opts.render_audit_dir = it.next().map(PathBuf::from),
-            "--smtc-live-test" => opts.smtc_live_test = true,
-            "--dump-smtc-cover" => opts.dump_smtc_cover = it.next().map(PathBuf::from),
-            "--bench-mode" => opts.bench_mode = true,
-            "--cold-only" => opts.cold_only = true,
-            "--phys-size" => opts.bench_phys_size = it.next().and_then(|v| v.parse().ok()),
-            "--pos" => {
-                if let (Some(xs), Some(ys)) = (it.next(), it.next()) {
-                    if let (Ok(x), Ok(y)) = (xs.parse::<i32>(), ys.parse::<i32>()) {
-                        opts.bench_pos = Some((x, y));
-                    }
-                }
-            }
-            "--spin60" => opts.bench_spin60_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(20),
-            "--spin30" => opts.bench_spin30_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--idle" => opts.bench_idle_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(20),
-            "--finish" => {
-                opts.bench_finish = match it.next().as_deref() {
-                    Some("classic") => Some(FinishKind::Classic),
-                    Some("holo") => Some(FinishKind::Holo),
-                    _ => None,
-                };
-            }
-            _ => {}
-        }
-    }
-    opts
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BenchStage {
-    Spin60,
-    Spin30,
-    Idle,
-    Done,
 }
 
 struct WidgetApp {
@@ -198,16 +122,13 @@ struct WidgetApp {
     drag_started: bool,
     last_click: Option<(Instant, (f64, f64))>,
 
-    // Bench state
-    bench_stage: BenchStage,
-    bench_stage_start: Instant,
-    bench_frames: u64,
+    bench: BenchRunner,
 }
 
 impl WidgetApp {
     fn is_effectively_playing(&self) -> bool {
         if self.cli.bench_mode {
-            return matches!(self.bench_stage, BenchStage::Spin60 | BenchStage::Spin30);
+            return self.bench.is_spinning();
         }
         if self.smtc_state.has_session {
             self.smtc_state.is_playing
@@ -297,7 +218,7 @@ impl WidgetApp {
                 self.tonearm.lift_height,
                 self.accum_time,
             ) {
-                self.bench_frames += 1;
+                self.bench.record_frame();
                 if !self.first_frame_sent {
                     self.first_frame_sent = true;
                     let ff_ms = self.t_start.elapsed().as_secs_f64() * 1000.0;
@@ -396,7 +317,7 @@ impl WidgetApp {
 
     fn is_animating(&self) -> bool {
         if self.cli.bench_mode {
-            return matches!(self.bench_stage, BenchStage::Spin60 | BenchStage::Spin30);
+            return self.bench.is_spinning();
         }
         self.is_effectively_playing() || !self.motor.is_settled() || !self.tonearm.is_settled()
     }
@@ -524,14 +445,12 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         self.smtc = smtc;
         self.last_step = Instant::now();
         self.next_frame = self.last_step;
-        self.bench_stage = BenchStage::Spin60;
-        self.bench_stage_start = self.last_step;
-        self.bench_frames = 0;
+        self.bench = BenchRunner::new(self.last_step);
 
         if self.cli.bench_mode {
             self.motor.is_powered = true;
             self.tonearm.command_play(0.34);
-            emit("STAGE_START=spin60");
+            self.bench.start_spin60(self.last_step);
         }
 
         self.sync_shell_state();
@@ -681,87 +600,34 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         let now = Instant::now();
 
         if self.cli.bench_mode {
-            match self.bench_stage {
-                BenchStage::Spin60 => {
-                    let el = now.duration_since(self.bench_stage_start);
-                    if el >= Duration::from_secs(self.cli.bench_spin60_sec) {
-                        let fps = self.bench_frames as f64 / el.as_secs_f64();
-                        emit(&format!("FPS:spin60:{fps:.2}:FRAMES={}", self.bench_frames));
-                        emit("STAGE_END=spin60");
-                        self.bench_stage_start = now;
-                        self.bench_frames = 0;
+            match self.bench.poll(
+                now,
+                self.next_frame,
+                self.cli.bench_spin60_sec,
+                self.cli.bench_spin30_sec,
+                self.cli.bench_idle_sec,
+            ) {
+                BenchAction::TickAndWait(frame_step) => {
+                    let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
+                    self.last_step = now;
+                    self.accum_time += dt;
+                    self.motor.step(dt);
+                    self.tonearm.step(dt);
+                    self.draw_now();
+                    self.next_frame += frame_step;
+                    if self.next_frame < now {
+                        self.next_frame = now + frame_step;
+                    }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+                }
+                BenchAction::WaitUntil(deadline) => {
+                    if self.bench.stage == bench_runner::BenchStage::Spin30 && deadline == now {
                         self.last_step = now;
                         self.next_frame = now;
-                        if self.cli.bench_spin30_sec > 0 {
-                            self.bench_stage = BenchStage::Spin30;
-                            emit("STAGE_START=spin30");
-                            event_loop.set_control_flow(ControlFlow::WaitUntil(now));
-                        } else {
-                            self.bench_stage = BenchStage::Idle;
-                            emit("STAGE_START=idle");
-                            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                                now + Duration::from_secs(self.cli.bench_idle_sec),
-                            ));
-                        }
-                        return;
                     }
-                    if now >= self.next_frame {
-                        let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
-                        self.last_step = now;
-                        self.accum_time += dt;
-                        self.motor.step(dt);
-                        self.tonearm.step(dt);
-                        self.draw_now();
-                        self.next_frame += Duration::from_nanos(16_666_667);
-                        if self.next_frame < now {
-                            self.next_frame = now + Duration::from_nanos(16_666_667);
-                        }
-                    }
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
                 }
-                BenchStage::Spin30 => {
-                    let el = now.duration_since(self.bench_stage_start);
-                    if el >= Duration::from_secs(self.cli.bench_spin30_sec) {
-                        let fps = self.bench_frames as f64 / el.as_secs_f64();
-                        emit(&format!("FPS:spin30:{fps:.2}:FRAMES={}", self.bench_frames));
-                        emit("STAGE_END=spin30");
-                        self.bench_stage = BenchStage::Idle;
-                        self.bench_stage_start = now;
-                        self.bench_frames = 0;
-                        emit("STAGE_START=idle");
-                        event_loop.set_control_flow(ControlFlow::WaitUntil(
-                            now + Duration::from_secs(self.cli.bench_idle_sec),
-                        ));
-                        return;
-                    }
-                    if now >= self.next_frame {
-                        let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
-                        self.last_step = now;
-                        self.accum_time += dt;
-                        self.motor.step(dt);
-                        self.tonearm.step(dt);
-                        self.draw_now();
-                        self.next_frame += Duration::from_nanos(33_333_333);
-                        if self.next_frame < now {
-                            self.next_frame = now + Duration::from_nanos(33_333_333);
-                        }
-                    }
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-                }
-                BenchStage::Idle => {
-                    let el = now.duration_since(self.bench_stage_start);
-                    if el >= Duration::from_secs(self.cli.bench_idle_sec) {
-                        emit(&format!("FPS:idle:0.00:FRAMES={}", self.bench_frames));
-                        emit("STAGE_END=idle");
-                        self.bench_stage = BenchStage::Done;
-                        event_loop.exit();
-                    } else {
-                        event_loop.set_control_flow(ControlFlow::WaitUntil(
-                            self.bench_stage_start + Duration::from_secs(self.cli.bench_idle_sec),
-                        ));
-                    }
-                }
-                BenchStage::Done => event_loop.exit(),
+                BenchAction::Exit => event_loop.exit(),
             }
             return;
         }
@@ -791,94 +657,6 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
     }
 }
 
-fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
-    use std::sync::mpsc;
-    let (tx, rx) = mpsc::channel::<SmtcEvent>();
-    let handle = spawn_smtc_thread(Vec::new(), dump_cover, move |ev| {
-        let _ = tx.send(ev);
-    });
-    let t0 = Instant::now();
-    let mut initial_state: Option<SmtcSnapshot> = None;
-    let mut saw_cover = false;
-    while t0.elapsed() < Duration::from_secs(4) {
-        if let Ok(ev) = rx.recv_timeout(Duration::from_millis(200)) {
-            match ev {
-                SmtcEvent::State(s) => {
-                    emit(&format!(
-                        "[+{:.0}ms] STATE app={} playing={} title={:?} artist={:?} prog={:.3} end={:.2}s toggle={} next={} prev={}",
-                        t0.elapsed().as_secs_f64() * 1000.0,
-                        s.app_id, s.is_playing, s.title, s.artist, s.progress, s.end_sec,
-                        s.can_toggle, s.can_next, s.can_prev
-                    ));
-                    initial_state = Some(s);
-                }
-                SmtcEvent::CoverRgba { size, rgba } => {
-                    emit(&format!(
-                        "[+{:.0}ms] COVER_RGBA size={size} bytes={}",
-                        t0.elapsed().as_secs_f64() * 1000.0,
-                        rgba.len()
-                    ));
-                    saw_cover = true;
-                }
-                SmtcEvent::CoverFallbackDefault => emit("COVER_FALLBACK_DEFAULT"),
-            }
-        }
-        if initial_state.is_some() && saw_cover {
-            break;
-        }
-    }
-
-    // Non-destructive bidirectional round-trip test: toggle -> wait state flip -> toggle back!
-    if let Some(ref st) = initial_state {
-        if st.has_session && st.can_toggle {
-            let start_playing = st.is_playing;
-            emit(&format!("BIDIR_TEST start_playing={start_playing} sending toggle #1..."));
-            let t1 = Instant::now();
-            handle.send(SmtcCommand::TogglePlayPause);
-            let mut flipped = false;
-            while t1.elapsed() < Duration::from_secs(4) {
-                if let Ok(SmtcEvent::State(s)) = rx.recv_timeout(Duration::from_millis(100)) {
-                    if s.is_playing != start_playing {
-                        emit(&format!(
-                            "BIDIR_FLIP_1 ok=true playing={} event_latency_ms={:.2}",
-                            s.is_playing,
-                            t1.elapsed().as_secs_f64() * 1000.0
-                        ));
-                        flipped = true;
-                        break;
-                    }
-                }
-            }
-            if !flipped {
-                emit("BIDIR_FLIP_1 ok=false (timeout 4s)");
-            }
-            std::thread::sleep(Duration::from_millis(600));
-            emit("BIDIR_TEST sending toggle #2 to restore original playback state...");
-            let t2 = Instant::now();
-            handle.send(SmtcCommand::TogglePlayPause);
-            let mut restored = false;
-            while t2.elapsed() < Duration::from_secs(4) {
-                if let Ok(SmtcEvent::State(s)) = rx.recv_timeout(Duration::from_millis(100)) {
-                    if s.is_playing == start_playing {
-                        emit(&format!(
-                            "BIDIR_RESTORE ok=true playing={} event_latency_ms={:.2}",
-                            s.is_playing,
-                            t2.elapsed().as_secs_f64() * 1000.0
-                        ));
-                        restored = true;
-                        break;
-                    }
-                }
-            }
-            if !restored {
-                emit("BIDIR_RESTORE ok=false (timeout 4s)");
-            }
-        }
-    }
-    handle.send(SmtcCommand::Shutdown);
-    std::thread::sleep(Duration::from_millis(100));
-}
-
 fn main() {
     attach_parent_console_if_cli();
     let t_start = Instant::now();
@@ -889,19 +667,7 @@ fn main() {
     let default_cover = decode_default_cover_rgba();
 
     if let Some(ref dir) = cli.render_audit_dir {
-        let mut r = VinylRenderer::new_headless(FinishKind::Classic, default_cover.0, &default_cover.1);
-        let arm_ang = angle_for_progress(0.34);
-        let c_path = dir.join("cut22a_wgpu_classic.png");
-        let h_path = dir.join("cut22a_wgpu_holo.png");
-        let (cc, ce, cm, cb) = r.render_audit_png(FinishKind::Classic, 0.42, arm_ang, 0.0, &c_path);
-        let (hc, he, hm, hb) = r.render_audit_png(FinishKind::Holo, 0.0, arm_ang, 0.0, &h_path);
-        emit(&format!(
-            "RENDER_AUDIT adapter={} classic_corners_ok={cc} classic_edges_ok={ce} classic_borders_max_alpha={cb} classic_center_ok={cm} holo_corners_ok={hc} holo_edges_ok={he} holo_borders_max_alpha={hb} holo_center_ok={hm}",
-            r.adapter_name
-        ));
-        if !cc || !ce || !cm || !hc || !he || !hm {
-            std::process::exit(1);
-        }
+        run_render_audit(dir, &default_cover);
         return;
     }
 
@@ -940,6 +706,7 @@ fn main() {
         .expect("event_loop");
     let proxy = event_loop.create_proxy();
 
+    let now = Instant::now();
     let mut app = WidgetApp {
         t_start,
         cli,
@@ -957,17 +724,15 @@ fn main() {
         tonearm: TonearmKinematics::default(),
         local_playing: false,
         accum_time: 0.0,
-        last_step: Instant::now(),
-        next_frame: Instant::now(),
+        last_step: now,
+        next_frame: now,
         first_frame_sent: false,
         modifiers: ModifiersState::empty(),
         cursor_pos: (0.0, 0.0),
         left_down_pos: None,
         drag_started: false,
         last_click: None,
-        bench_stage: BenchStage::Spin60,
-        bench_stage_start: Instant::now(),
-        bench_frames: 0,
+        bench: BenchRunner::new(now),
     };
     event_loop.run_app(&mut app).expect("run_app");
 }
@@ -975,8 +740,11 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::physics::{angle_for_radius, stylus_pos_for_angle, GROOVE_INNER, GROOVE_OUTER, SMTC_NO_DURATION_PROGRESS};
-    use crate::smtc::fnv1a_64;
+    use crate::physics::{
+        angle_for_radius, stylus_pos_for_angle, GROOVE_INNER, GROOVE_OUTER,
+        SMTC_NO_DURATION_PROGRESS,
+    };
+    use crate::smtc::{crop_cover_square_rgba, fnv1a_64};
     use crate::win32_shell::truncate_utf16_safe;
 
     #[test]
@@ -1001,7 +769,10 @@ mod tests {
 
     #[test]
     fn smtc_progress_handles_no_duration_and_stale_ts() {
-        assert_eq!(physics::compute_smtc_progress(true, 0.0, 0.0, -1.0), SMTC_NO_DURATION_PROGRESS);
+        assert_eq!(
+            physics::compute_smtc_progress(true, 0.0, 0.0, -1.0),
+            SMTC_NO_DURATION_PROGRESS
+        );
         assert_eq!(physics::compute_smtc_progress(true, 10.0, 100.0, -1.0), 0.10);
         assert!((physics::compute_smtc_progress(true, 10.0, 100.0, 15.0) - 0.25).abs() < 1e-5);
         assert!((physics::compute_smtc_progress(false, 10.0, 100.0, 15.0) - 0.10).abs() < 1e-5);
