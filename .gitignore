@@ -9,3 +9,4 @@ bench/renders/_tmp*
 bench/renders/smtc_*.png
 .DS_Store
 Thumbs.db
+release/

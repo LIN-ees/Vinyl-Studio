@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assets;
 mod sync;
 
 use std::cell::RefCell;
@@ -139,14 +140,14 @@ fn focus_existing_studio() -> bool {
     false
 }
 
-fn resolve_dist_dir() -> Option<PathBuf> {
+fn resolve_dist_dir(user_data_dir: &std::path::Path) -> std::result::Result<(PathBuf, &'static str, bool, f64), String> {
     let mut it = env::args().skip(1);
     while let Some(arg) = it.next() {
         if arg == "--dist-dir" {
             if let Some(p) = it.next() {
                 let pb = PathBuf::from(p);
                 if pb.join("index.html").is_file() {
-                    return Some(pb);
+                    return Ok((pb, "override", false, 0.0));
                 }
             }
         }
@@ -155,7 +156,7 @@ fn resolve_dist_dir() -> Option<PathBuf> {
         if !ov.is_empty() {
             let pb = PathBuf::from(ov);
             if pb.join("index.html").is_file() {
-                return Some(pb);
+                return Ok((pb, "override", false, 0.0));
             }
         }
     }
@@ -163,31 +164,31 @@ fn resolve_dist_dir() -> Option<PathBuf> {
         if let Some(dir) = exe.parent() {
             let bundled = dir.join("studio-dist");
             if bundled.join("index.html").is_file() {
-                return Some(bundled);
-            }
-            for anc in dir.ancestors() {
-                let cand = anc.join("apps").join("lookdev-studio").join("dist");
-                if cand.join("index.html").is_file() {
-                    return Some(cand);
-                }
+                return Ok((bundled, "sibling", false, 0.0));
             }
         }
     }
-    if let Ok(cwd) = env::current_dir() {
-        for anc in cwd.ancestors() {
-            let cand = anc.join("apps").join("lookdev-studio").join("dist");
-            if cand.join("index.html").is_file() {
-                return Some(cand);
-            }
+    let t0 = Instant::now();
+    match assets::materialize_embedded_dist(user_data_dir) {
+        Ok((dir, cache_hit)) => {
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            Ok((dir, "embedded", cache_hit, ms))
         }
+        Err(e) => Err(format!("Failed to materialize embedded Studio UI assets: {e}")),
     }
-    None
 }
 
 fn resolve_user_data_dir() -> PathBuf {
     if let Some(ov) = env::var_os("VINYL_STUDIO_USER_DATA") {
         if !ov.is_empty() {
             return PathBuf::from(ov);
+        }
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("portable.flag").is_file() {
+                return dir.join("data").join("StudioWebView2");
+            }
         }
     }
     let base = env::var_os("LOCALAPPDATA")
@@ -456,19 +457,24 @@ fn main() {
         return;
     }
 
-    let Some(dist_dir) = resolve_dist_dir() else {
-        show_error_box(
-            "Vinyl Studio",
-            "Could not locate Studio UI assets (apps/lookdev-studio/dist/index.html or studio-dist/index.html).\nRun `pnpm build` or place `studio-dist` beside vinyl-studio-host.exe.",
-        );
-        unsafe { CoUninitialize() };
-        std::process::exit(1);
-    };
-
     let cfg_path = widget_config_path();
     let _ = CFG_PATH.set(cfg_path.clone());
     let user_data_dir = resolve_user_data_dir();
     let _ = std::fs::create_dir_all(&user_data_dir);
+
+    let (dist_dir, asset_src, cache_hit, extract_ms) = match resolve_dist_dir(&user_data_dir) {
+        Ok(res) => res,
+        Err(msg) => {
+            show_error_box("Vinyl Studio", &msg);
+            unsafe { CoUninitialize() };
+            std::process::exit(1);
+        }
+    };
+    emit(&format!(
+        "STUDIO_ASSETS source={asset_src} hash={} cache_hit={cache_hit} extract_ms={extract_ms:.2} dir={}",
+        assets::EMBEDDED_DIST_HASH,
+        dist_dir.display()
+    ));
     let _ = sync_msg_id();
 
     let state = Rc::new(RefCell::new(HostState::default()));

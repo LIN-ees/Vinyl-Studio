@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod bench_runner;
 mod config;
 mod drag;
@@ -35,8 +36,8 @@ use win32_shell::{
     TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL, CMD_NEXT,
     CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE,
     CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
-    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST,
-    WM_CONFIG_SYNC_FWD, WM_MENU_ACTION,
+    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_MENU_ACTION,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
@@ -154,6 +155,7 @@ impl WidgetApp {
             size_logical: self.cfg.size_logical,
             always_on_top: self.cfg.always_on_top,
             click_through_locked: locked,
+            autostart: !self.cli.bench_mode && autostart::is_enabled(),
         });
         if let Some(ref tray) = self.tray {
             let prefix = if locked { "[Locked] " } else { "" };
@@ -368,13 +370,12 @@ impl WidgetApp {
                 }
                 self.cfg.save();
             }
-            CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
-            CMD_QUIT => {
-                if let Some(ref smtc) = self.smtc {
-                    smtc.send(SmtcCommand::Shutdown);
-                }
-                event_loop.exit();
+            CMD_TOGGLE_AUTOSTART => {
+                let next = !autostart::is_enabled();
+                emit(&match autostart::set_enabled(next) { Ok(()) => format!("AUTOSTART_SET enabled={next}"), Err(e) => format!("AUTOSTART_ERR={e}") });
             }
+            CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
+            CMD_QUIT => { if let Some(ref s) = self.smtc { s.send(SmtcCommand::Shutdown); } event_loop.exit(); }
             _ => {}
         }
         self.sync_shell_state();

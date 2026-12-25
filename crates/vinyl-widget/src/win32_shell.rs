@@ -58,6 +58,7 @@ pub const CMD_SIZE_360: usize = 403;
 pub const CMD_TOGGLE_TOPMOST: usize = 501;
 pub const CMD_TOGGLE_LOCK: usize = 502;
 pub const CMD_OPEN_STUDIO: usize = 503;
+pub const CMD_TOGGLE_AUTOSTART: usize = 504;
 pub const CMD_QUIT: usize = 599;
 
 // Shared atomic snapshot read safely inside WM_NCHITTEST subclass callback
@@ -84,6 +85,7 @@ pub struct MenuState {
     pub size_logical: u32,
     pub always_on_top: bool,
     pub click_through_locked: bool,
+    pub autostart: bool,
 }
 
 static MENU_STATE_PTR: std::sync::Mutex<Option<MenuState>> = std::sync::Mutex::new(None);
@@ -205,6 +207,7 @@ pub fn show_context_menu(hwnd: HWND) {
             size_logical: 260,
             always_on_top: true,
             click_through_locked: false,
+            autostart: false,
         });
 
     unsafe {
@@ -272,6 +275,8 @@ pub fn show_context_menu(hwnd: HWND) {
         let lock_f = if st.click_through_locked { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | top_f, CMD_TOGGLE_TOPMOST, w!("Always on Top"));
         let _ = AppendMenuW(menu, MF_STRING | lock_f, CMD_TOGGLE_LOCK, w!("Lock Click-Through"));
+        let auto_f = if st.autostart { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | auto_f, CMD_TOGGLE_AUTOSTART, w!("Start with Windows"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));

@@ -86,6 +86,13 @@ pub fn widget_config_path() -> PathBuf {
             return PathBuf::from(ov);
         }
     }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("portable.flag").is_file() {
+                return dir.join("data").join("widget.json");
+            }
+        }
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);

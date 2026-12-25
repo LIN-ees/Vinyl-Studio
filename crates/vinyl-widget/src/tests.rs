@@ -2,7 +2,8 @@
 
 use std::time::{Duration, Instant};
 
-use crate::config::{FinishKind, PlinthKind, SpeedPreset, WidgetConfig};
+use crate::autostart;
+use crate::config::{resolve_config_path_with, FinishKind, PlinthKind, SpeedPreset, WidgetConfig};
 use crate::drag::DragState;
 use crate::palette::{extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab};
 use crate::physics::{
@@ -358,4 +359,43 @@ fn config_roundtrip_preserves_unknown_future_keys() {
     assert_eq!(raw["finish"], "classic");
     assert_eq!(raw["future_flag"]["nested"], 42);
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn autostart_registry_roundtrip_on_isolated_test_key() {
+    let subkey = format!(r"Software\VinylStudioUnitTest_{}", std::process::id());
+    let name = "VinylStudioTestEntry";
+    let cmd = autostart::format_run_command(std::path::Path::new(r"C:\Apps\VinylStudio\vinyl-widget.exe"));
+    assert_eq!(cmd, r#""C:\Apps\VinylStudio\vinyl-widget.exe""#);
+
+    autostart::set_enabled_in(&subkey, name, &cmd, false).unwrap();
+    assert!(!autostart::is_enabled_in(&subkey, name));
+
+    autostart::set_enabled_in(&subkey, name, &cmd, true).unwrap();
+    assert!(autostart::is_enabled_in(&subkey, name));
+
+    autostart::set_enabled_in(&subkey, name, &cmd, false).unwrap();
+    assert!(!autostart::is_enabled_in(&subkey, name));
+    autostart::delete_test_subkey(&subkey);
+}
+
+#[test]
+fn config_portable_flag_resolves_local_data_dir() {
+    let dir = temp_widget_cfg_path("portable").parent().unwrap().to_path_buf();
+    let local_app = std::path::PathBuf::from(r"C:\Users\Test\AppData\Local");
+    assert_eq!(
+        resolve_config_path_with(None, Some(&dir), Some(local_app.clone())),
+        local_app.join("VinylStudio").join("widget.json")
+    );
+    std::fs::write(dir.join("portable.flag"), "").unwrap();
+    assert_eq!(
+        resolve_config_path_with(None, Some(&dir), Some(local_app.clone())),
+        dir.join("data").join("widget.json")
+    );
+    let env_ov = std::path::PathBuf::from(r"C:\Temp\override.json");
+    assert_eq!(
+        resolve_config_path_with(Some(env_ov.clone()), Some(&dir), Some(local_app)),
+        env_ov
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

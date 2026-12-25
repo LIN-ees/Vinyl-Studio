@@ -1,0 +1,25 @@
+{
+  "timestamp": "2026-12-26T01:06:59",
+  "release_widget_bytes": 6855680,
+  "release_studio_bytes": 541184,
+  "embedded_dist_hash": "5b5892fc8dbf3443",
+  "cold_extract_ms": 1.24,
+  "warm_extract_ms": 0.05,
+  "cold_first_frame_ms": 1536.38,
+  "warm_first_frame_ms": 417.5,
+  "cold_teardown_ms": 602.8,
+  "warm_teardown_ms": 563.8,
+  "line_counts": {
+    "widget_main_rs": 794,
+    "widget_renderer_mod_rs": 797
+  },
+  "gates": {
+    "cold_embedded_no_dist": true,
+    "warm_embedded_cache_hit": true,
+    "clean_path_bidirectional_sync": true,
+    "cold_graceful_teardown": true,
+    "warm_graceful_teardown": true,
+    "portable_flag_writes_local_data": true,
+    "missing_host_error_path_clean": true
+  }
+}

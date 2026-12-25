@@ -149,17 +149,32 @@ impl Default for WidgetConfig {
     }
 }
 
+pub fn resolve_config_path_with(
+    env_override: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    local_appdata: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(ov) = env_override {
+        if !ov.as_os_str().is_empty() {
+            return ov;
+        }
+    }
+    if let Some(dir) = exe_dir {
+        if dir.join("portable.flag").is_file() {
+            return dir.join("data").join("widget.json");
+        }
+    }
+    let base = local_appdata.unwrap_or_else(std::env::temp_dir);
+    base.join("VinylStudio").join("widget.json")
+}
+
 impl WidgetConfig {
     pub fn path() -> PathBuf {
-        if let Some(ov) = std::env::var_os("VINYL_WIDGET_CONFIG") {
-            if !ov.is_empty() {
-                return PathBuf::from(ov);
-            }
-        }
-        let base = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("VinylStudio").join("widget.json")
+        let env_ov = std::env::var_os("VINYL_WIDGET_CONFIG").map(PathBuf::from);
+        let exe_buf = std::env::current_exe().ok();
+        let exe_dir = exe_buf.as_deref().and_then(|p| p.parent());
+        let local_app = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        resolve_config_path_with(env_ov, exe_dir, local_app)
     }
 
     pub fn load_from(path: &Path) -> Self {
