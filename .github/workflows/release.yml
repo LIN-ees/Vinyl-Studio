@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.3.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve and validate release tag against Cargo.toml
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            $tag = "${{ github.ref_name }}"
+          }
+          $expected = $tag.TrimStart("v")
+          foreach ($toml in @("crates/vinyl-widget/Cargo.toml", "crates/vinyl-studio-host/Cargo.toml")) {
+            $raw = Get-Content $toml -Raw
+            if ($raw -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+              throw "Missing version field in $toml"
+            }
+            $actual = $Matches[1]
+            if ($actual -ne $expected) {
+              throw "Version mismatch: tag $tag expects $expected, but $toml has $actual"
+            }
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/vinyl-widget -> target
+            crates/vinyl-studio-host -> target
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+
+      - run: cargo test --release --manifest-path crates/vinyl-studio-host/Cargo.toml
+      - run: cargo test --release --manifest-path crates/vinyl-widget/Cargo.toml
+
+      - name: Package portable release
+        shell: pwsh
+        run: ./scripts/package-release.ps1 -Tag "${{ steps.meta.outputs.tag }}"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            release/VinylStudio-*.zip
+            release/SHA256SUMS.txt
+            release/vinyl-studio.json

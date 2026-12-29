@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Live WebGL2 Playground
+    url: https://lin-ees.github.io/Vinyl-Studio/
+    about: Try finishes, plinths, and physics directly in your browser (macOS / Linux / Mobile).
+  - name: README & Troubleshooting
+    url: https://github.com/LIN-ees/Vinyl-Studio#readme
+    about: Check SmartScreen notes, portable mode, and player SMTC compatibility before opening an issue.

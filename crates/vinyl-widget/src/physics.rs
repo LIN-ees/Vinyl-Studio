@@ -367,6 +367,17 @@ impl TonearmKinematics {
         }
     }
 
+    /// Snaps the tonearm directly onto the groove for deterministic CLI preview captures.
+    pub fn snap_tracking(&mut self, progress: f32) {
+        let ang = angle_for_progress(progress);
+        self.state = ArmState::Tracking;
+        self.angle = ang;
+        self.target_angle = ang;
+        self.lift_height = 0.0;
+        self.angle_vel = 0.0;
+        self.lift_vel = 0.0;
+    }
+
     fn spring_step(pos: f32, vel: f32, target: f32, omega_n: f32, dt: f32) -> (f32, f32) {
         let x = pos - target;
         let exp = (-omega_n * dt).exp();

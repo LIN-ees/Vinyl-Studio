@@ -1,0 +1,33 @@
+{
+  "version": "{{VERSION}}",
+  "description": "Native Rust + DX12 DirectComposition vinyl record desktop widget for Windows 10/11",
+  "homepage": "https://github.com/LIN-ees/Vinyl-Studio",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/LIN-ees/Vinyl-Studio/releases/download/{{TAG}}/VinylStudio-{{TAG}}-win64-portable.zip",
+      "hash": "{{ZIP_SHA256}}"
+    }
+  },
+  "shortcuts": [
+    [
+      "vinyl-widget.exe",
+      "Vinyl Studio"
+    ]
+  ],
+  "persist": "data",
+  "post_install": [
+    "New-Item -ItemType File -Path \"$dir\\portable.flag\" -Force | Out-Null"
+  ],
+  "checkver": "github",
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/LIN-ees/Vinyl-Studio/releases/download/v$version/VinylStudio-v$version-win64-portable.zip"
+      }
+    },
+    "hash": {
+      "url": "$baseurl/SHA256SUMS.txt"
+    }
+  }
+}

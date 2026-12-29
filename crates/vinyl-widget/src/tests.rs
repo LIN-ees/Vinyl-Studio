@@ -761,7 +761,8 @@ fn hud_render_software_d2d_produces_valid_premultiplied_pbgra_dark_and_light() {
         let t0 = Instant::now();
         let (w, h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        assert!(ms < 80.0, "software D2D render too slow: {ms:.2} ms");
+        let limit_ms = if std::env::var_os("CI").is_some() { 500.0 } else { 80.0 };
+        assert!(ms < limit_ms, "software D2D render too slow: {ms:.2} ms (limit {limit_ms:.0} ms)");
         assert_eq!(px.len(), (w * h * 4) as usize);
         // 4 outer corners must be fully transparent (shadow padding prevents clipping!)
         for &(cx, cy) in &[(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {

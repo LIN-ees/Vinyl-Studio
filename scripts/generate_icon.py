@@ -326,6 +326,12 @@ def main() -> None:
     out_path.write_bytes(ico)
     print(f"Wrote {out_path} ({len(ico):,} B, {len(frames)} frames)")
 
+    # Export 256x256 Retina-sharp PNG badge for README / docs (single source of truth).
+    png256_path = root / "assets" / "vinyl-studio-icon.png"
+    png256_bytes = dict(frames)[256]
+    png256_path.write_bytes(png256_bytes)
+    print(f"Wrote {png256_path} ({len(png256_bytes):,} B, 256x256 PNG)")
+
 
 if __name__ == "__main__":
     main()

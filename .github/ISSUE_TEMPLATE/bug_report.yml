@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a rendering, media-sync, tray, or multi-monitor issue in Vinyl Studio
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vinyl Studio version
+      placeholder: e.g. v0.3.1
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version & build
+      placeholder: e.g. Windows 11 24H2 (26100)
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU & driver
+      placeholder: e.g. Intel UHD Graphics / NVIDIA RTX 4060 Laptop
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Monitor & DPI setup
+      placeholder: e.g. 2560x1440 @ 240Hz (125%) + 1920x1080 (100%)
+    validations:
+      required: false
+  - type: input
+    id: player
+    attributes:
+      label: Music player / SMTC source
+      placeholder: e.g. Spotify Desktop, NetEase Cloud Music, Apple Music, Edge
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch vinyl-widget.exe
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error dialog text or screenshot
+      description: Paste any text from the startup error dialog, or attach a screenshot.
+    validations:
+      required: false

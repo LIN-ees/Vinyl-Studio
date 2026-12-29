@@ -334,6 +334,10 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.cli.hud_seek_preview,
                 self.cli.hud_accent_demo,
             );
+            // Match playing HUD state in CLI preview shots (tonearm dropped + plinth LED lit).
+            self.local_playing = true;
+            self.motor.theta = 0.42;
+            self.tonearm.snap_tracking(data.progress.unwrap_or(0.28));
             if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
                 emit(&format!(
                     "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{}",

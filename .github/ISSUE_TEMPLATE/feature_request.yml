@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a tasteful, lightweight improvement for Vinyl Studio
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or idea do you have?
+      description: Explain how it improves everyday listening on the desktop.
+    validations:
+      required: true
+  - type: checkboxes
+    id: philosophy
+    attributes:
+      label: Design restraint check
+      description: Vinyl Studio aims to stay calm, tiny, and 0% CPU/GPU when idle.
+      options:
+        - label: This keeps idle CPU/GPU at 0% and avoids polling or background bloat.
+          required: false
+        - label: This fits a minimalist vinyl object (no scrolling lyrics, flashy spectrums, or accounts).
+          required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: Additional context or references
+      validations:
+        required: false
