@@ -38,8 +38,10 @@ pub struct SmtcSnapshot {
     pub can_toggle: bool,
     pub can_next: bool,
     pub can_prev: bool,
+    pub can_seek: bool,
     pub progress: f32,
     pub end_sec: f64,
+    pub timeline_updated_ms: u64,
 }
 
 impl Default for SmtcSnapshot {
@@ -53,8 +55,10 @@ impl Default for SmtcSnapshot {
             can_toggle: true,
             can_next: false,
             can_prev: false,
+            can_seek: false,
             progress: 0.28,
             end_sec: 0.0,
+            timeline_updated_ms: 0,
         }
     }
 }
@@ -76,6 +80,7 @@ pub enum SmtcCommand {
     TogglePlayPause,
     Next,
     Previous,
+    SeekPosition(i64),
     UpdatePolicy {
         pinned_source: Option<String>,
         ignored_sources: Vec<String>,
@@ -142,6 +147,13 @@ fn sniff_image_format(bytes: &[u8]) -> &'static str {
     } else {
         "OTHER"
     }
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn winrt_age_sec(universal_time_100ns: i64) -> f64 {
@@ -348,6 +360,7 @@ where
                     ..Default::default()
                 };
 
+                let mut raw_can_seek = false;
                 if let Ok(info) = s.GetPlaybackInfo() {
                     snap.is_playing =
                         info.PlaybackStatus().ok() == Some(PlaybackStatus::Playing);
@@ -355,15 +368,23 @@ where
                         snap.can_toggle = c.IsPlayPauseToggleEnabled().unwrap_or(true);
                         snap.can_next = c.IsNextEnabled().unwrap_or(false);
                         snap.can_prev = c.IsPreviousEnabled().unwrap_or(false);
+                        raw_can_seek = c.IsPlaybackPositionEnabled().unwrap_or(false);
                     }
                 }
 
                 if let Ok(tl) = s.GetTimelineProperties() {
                     let end_s = tl.EndTime().map(|d| d.Duration as f64 / 10_000_000.0).unwrap_or(0.0);
                     let pos_s = tl.Position().map(|d| d.Duration as f64 / 10_000_000.0).unwrap_or(0.0);
-                    let age_s = tl.LastUpdatedTime().map(|d| winrt_age_sec(d.UniversalTime)).unwrap_or(-1.0);
+                    let ts_raw = tl.LastUpdatedTime().map(|d| d.UniversalTime).unwrap_or(0);
+                    let age_s = winrt_age_sec(ts_raw);
                     snap.end_sec = end_s;
+                    snap.can_seek = end_s > 0.0 && raw_can_seek;
                     snap.progress = compute_smtc_progress(snap.is_playing, pos_s, end_s, age_s);
+                    snap.timeline_updated_ms = if ts_raw > EPOCH_DIFF_100NS {
+                        ((ts_raw - EPOCH_DIFF_100NS) / 10_000) as u64
+                    } else {
+                        now_unix_ms()
+                    };
                 }
 
                 if let Ok(props) = s.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
@@ -497,6 +518,10 @@ where
                                 SmtcCommand::Previous => (
                                     "prev",
                                     active.session.TrySkipPreviousAsync().and_then(|op| op.join()),
+                                ),
+                                SmtcCommand::SeekPosition(ticks) => (
+                                    "seek",
+                                    active.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join()),
                                 ),
                                 SmtcCommand::UpdatePolicy { .. } | SmtcCommand::Shutdown => unreachable!(),
                             };

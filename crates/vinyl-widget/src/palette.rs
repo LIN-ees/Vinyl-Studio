@@ -2,6 +2,97 @@
 //! Exact 1:1 Rust port of `packages/vinyl-core/src/color/oklab.ts` (Björn Ottosson, 2020).
 //! Stride-downsamples to <= 32x32 (<= 1,024 samples) so background extraction runs in < 0.25 ms.
 
+pub const DARK_AMBER_RGB: [f32; 3] = [0.890, 0.600, 0.270]; // #E39945
+pub const LIGHT_AMBER_RGB: [f32; 3] = [0.776, 0.455, 0.133]; // #C67422
+
+fn oklab_to_linear_rgb(big_l: f32, a: f32, b: f32) -> [f32; 3] {
+    let l_ = big_l + 0.396_337_78 * a + 0.215_803_76 * b;
+    let m_ = big_l - 0.105_561_35 * a - 0.063_854_17 * b;
+    let s_ = big_l - 0.089_484_18 * a - 1.291_485_5 * b;
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+    [
+        4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_93 * s,
+        -1.268_438 * l + 2.609_757_4 * m - 0.341_319_4 * s,
+        -0.004_196_086_4 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+    ]
+}
+
+fn clamp_chroma_to_srgb_gamut(big_l: f32, a: f32, b: f32) -> [f32; 3] {
+    let in_gamut = |rgb: [f32; 3]| rgb.iter().all(|&v| (0.0..=1.0).contains(&v));
+    let full = oklab_to_linear_rgb(big_l, a, b);
+    if in_gamut(full) {
+        return [linear_to_srgb(full[0]), linear_to_srgb(full[1]), linear_to_srgb(full[2])];
+    }
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..10 {
+        let mid = 0.5 * (lo + hi);
+        if in_gamut(oklab_to_linear_rgb(big_l, a * mid, b * mid)) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let safe = oklab_to_linear_rgb(big_l, a * lo, b * lo);
+    [linear_to_srgb(safe[0]), linear_to_srgb(safe[1]), linear_to_srgb(safe[2])]
+}
+
+pub fn wcag_relative_luminance(srgb: [f32; 3]) -> f32 {
+    0.2126 * srgb_to_linear(srgb[0])
+        + 0.7152 * srgb_to_linear(srgb[1])
+        + 0.0722 * srgb_to_linear(srgb[2])
+}
+
+pub fn wcag_contrast_ratio(c1: [f32; 3], c2: [f32; 3]) -> f32 {
+    let l1 = wcag_relative_luminance(c1);
+    let l2 = wcag_relative_luminance(c2);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Curates a HUD signal accent color from an album cover's OKLab accent:
+/// - Preserves classic Braun amber on default `PRISM`, disabled toggle, or monochrome covers.
+/// - Binary-searches chroma into the sRGB gamut (zero hue shift from hard RGB clamping).
+/// - Enforces actual WCAG contrast ratio against dark (`#14161D`, >= 4.5:1) or light (`#FAF8F5`, >= 3.8:1).
+/// - Nudges light-mode muddy yellows (`h in [80°, 115°]`) gracefully toward warm amber.
+pub fn curate_hud_accent_rgb(
+    accent_rgb: [f32; 3],
+    light_theme: bool,
+    has_external_cover: bool,
+    dynamic_enabled: bool,
+) -> [f32; 3] {
+    let fallback = if light_theme { LIGHT_AMBER_RGB } else { DARK_AMBER_RGB };
+    if !dynamic_enabled || !has_external_cover {
+        return fallback;
+    }
+    let [l0, a0, b0] = rgb_to_oklab(accent_rgb[0], accent_rgb[1], accent_rgb[2]);
+    let c0 = a0.hypot(b0);
+    if c0 < 0.035 {
+        return fallback;
+    }
+    let mut h_deg = b0.atan2(a0).to_degrees().rem_euclid(360.0);
+    if light_theme && (80.0..=115.0).contains(&h_deg) {
+        h_deg = 66.0 + (h_deg - 80.0) * 0.15;
+    }
+    let h_rad = h_deg.to_radians();
+    let (bg, min_contrast, mut l, c, step_l) = if light_theme {
+        ([0.980f32, 0.973, 0.961], 3.8f32, l0.clamp(0.47, 0.57), c0.clamp(0.10, 0.15), -0.025f32)
+    } else {
+        ([0.078f32, 0.086, 0.114], 4.5f32, l0.clamp(0.70, 0.80), c0.clamp(0.10, 0.16), 0.025f32)
+    };
+    let mut out = clamp_chroma_to_srgb_gamut(l, h_rad.cos() * c, h_rad.sin() * c);
+    for _ in 0..8 {
+        if wcag_contrast_ratio(out, bg) >= min_contrast {
+            break;
+        }
+        l = (l + step_l).clamp(0.28, 0.92);
+        out = clamp_chroma_to_srgb_gamut(l, h_rad.cos() * c, h_rad.sin() * c);
+    }
+    out
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VinylPalette {
     pub base_tint: [f32; 3],

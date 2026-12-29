@@ -21,7 +21,7 @@ use crate::win32_shell::{
     CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM,
     CMD_PLINTH_NONE, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260,
     CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
 };
 use crate::WidgetApp;
 
@@ -58,6 +58,7 @@ impl WidgetApp {
             click_through_locked: locked,
             autostart: !self.cli.bench_mode && autostart::is_enabled(),
             show_hover_hud: self.cfg.show_hover_hud,
+            hud_dynamic_accent: self.cfg.hud_dynamic_accent,
             active_app_id: self.smtc_state.app_id.clone(),
             pinned_source: self.cfg.pinned_source.clone(),
             ignored_sources: self.cfg.ignored_sources.clone(),
@@ -179,7 +180,14 @@ impl WidgetApp {
 
     pub(crate) fn build_hud_data(&self) -> HudRenderData {
         let pal = self.smtc_palette.unwrap_or(self.default_palette);
-        build_hud_data(&self.smtc_state, self.local_playing, is_system_light_theme(), pal.swirl_accent)
+        build_hud_data(
+            &self.smtc_state,
+            self.local_playing,
+            is_system_light_theme(),
+            pal.swirl_accent,
+            self.smtc_palette.is_some(),
+            self.cfg.hud_dynamic_accent,
+        )
     }
 
     pub(crate) fn apply_smtc_policy(&mut self) {
@@ -248,6 +256,13 @@ impl WidgetApp {
                 self.cfg.show_hover_hud = !self.cfg.show_hover_hud;
                 if let Some(ref mut h) = self.hud { h.set_enabled(self.cfg.show_hover_hud); }
                 self.cfg.save();
+            }
+            CMD_TOGGLE_DYNAMIC_ACCENT => {
+                self.cfg.hud_dynamic_accent = !self.cfg.hud_dynamic_accent;
+                self.cfg.save();
+                let hud_data = self.build_hud_data();
+                let ts = self.smtc_state.timeline_updated_ms;
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
             }
             CMD_TOGGLE_AUTOSTART => {
                 let next = !autostart::is_enabled();

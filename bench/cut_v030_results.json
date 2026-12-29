@@ -1,0 +1,213 @@
+{
+  "timestamp": "2026-12-30T00:37:20",
+  "exe_path": "G:\\Vinyl-Studio\\release\\VinylStudio\\vinyl-widget.exe",
+  "exe_bytes": 6981120,
+  "work_area": [
+    0,
+    0,
+    2560,
+    1380
+  ],
+  "dark": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 240,
+    "pill_rect": [
+      253,
+      478,
+      553,
+      551
+    ]
+  },
+  "light": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 220,
+    "pill_rect": [
+      262,
+      484,
+      537,
+      557
+    ]
+  },
+  "flip_clamp": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "true",
+    "pill_w_dip": 220,
+    "pill_rect": [
+      2270,
+      1080,
+      2545,
+      1153
+    ]
+  },
+  "noprogress": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 240,
+    "pill_rect": [
+      253,
+      478,
+      553,
+      551
+    ]
+  },
+  "long_artist_220": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 220,
+    "pill_rect": [
+      262,
+      484,
+      537,
+      557
+    ]
+  },
+  "aluminum_dark_bg": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 220,
+    "pill_rect": [
+      262,
+      484,
+      537,
+      557
+    ]
+  },
+  "seek_timecode": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 240,
+    "pill_rect": [
+      253,
+      478,
+      553,
+      551
+    ]
+  },
+  "dynamic_accent_light": {
+    "lazy_init": "true",
+    "visible": "true",
+    "flipped_above": "false",
+    "pill_w_dip": 220,
+    "pill_rect": [
+      262,
+      484,
+      537,
+      557
+    ]
+  },
+  "aluminum_dark_shadow_check": {
+    "max_rgb": [
+      18,
+      20,
+      26
+    ],
+    "samples": 738,
+    "ok": true
+  },
+  "bench": {
+    "hud_lazy_init": "false",
+    "wv2_dlls": [],
+    "idle": {
+      "n": 19,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 96.8,
+      "priv_ws_peak_mb": 96.8,
+      "priv_commit_med_mb": 124.07,
+      "priv_commit_peak_mb": 124.07,
+      "total_ws_med_mb": 133.07,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 82.22,
+      "shr_vram_peak_mb": 82.22,
+      "cpu_core_avg_pct": 0.0,
+      "cpu_sys_avg_pct": 0.0,
+      "gpu_3d_avg_pct": 0.0,
+      "gpu_all_avg_pct": 0.0
+    }
+  },
+  "cycle": {
+    "pre_hover": {
+      "n": 4,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 96.7,
+      "priv_ws_peak_mb": 96.7,
+      "priv_commit_med_mb": 123.88,
+      "priv_commit_peak_mb": 123.88,
+      "total_ws_med_mb": 133.01,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 81.71,
+      "shr_vram_peak_mb": 81.71,
+      "cpu_core_avg_pct": 0.0,
+      "cpu_sys_avg_pct": 0.0,
+      "gpu_3d_avg_pct": 0.0,
+      "gpu_all_avg_pct": 0.0
+    },
+    "shown": {
+      "n": 4,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 100.45,
+      "priv_ws_peak_mb": 100.45,
+      "priv_commit_med_mb": 129.33,
+      "priv_commit_peak_mb": 129.33,
+      "total_ws_med_mb": 142.96,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 81.71,
+      "shr_vram_peak_mb": 81.71,
+      "cpu_core_avg_pct": 0.0,
+      "cpu_sys_avg_pct": 0.0,
+      "gpu_3d_avg_pct": 0.0,
+      "gpu_all_avg_pct": 0.0
+    },
+    "post_hide": {
+      "n": 14,
+      "proc_count_med": 1,
+      "priv_ws_med_mb": 100.43,
+      "priv_ws_peak_mb": 100.43,
+      "priv_commit_med_mb": 129.32,
+      "priv_commit_peak_mb": 129.32,
+      "total_ws_med_mb": 142.96,
+      "ded_vram_med_mb": 0.0,
+      "shr_vram_med_mb": 81.71,
+      "shr_vram_peak_mb": 81.71,
+      "cpu_core_avg_pct": 0.0,
+      "cpu_sys_avg_pct": 0.0,
+      "gpu_3d_avg_pct": 0.0,
+      "gpu_all_avg_pct": 0.0
+    },
+    "wv2_dlls": [],
+    "d3d11_loaded": true,
+    "vram_delta_mb": 0.0,
+    "ws_delta_mb": 3.73
+  },
+  "policy": {
+    "block_browsers_ok": true,
+    "clear_and_auto_ok": true
+  },
+  "gates": {
+    "hud_dark_240dip_below": true,
+    "hud_light_220dip_flush_below": true,
+    "hud_noprogress_visible_below": true,
+    "hud_long_artist_220dip": true,
+    "hud_seek_timecode_visible": true,
+    "hud_dynamic_accent_light_visible": true,
+    "aluminum_dark_bg_no_brown_glow": true,
+    "hud_160_220dip_flipped_above": true,
+    "hud_160_clamped_inside_work_right": true,
+    "hud_lazy_init_false_when_unhovered": true,
+    "idle_cpu_zero": true,
+    "idle_gpu_zero": true,
+    "cycle_post_hide_cpu_zero": true,
+    "cycle_post_hide_gpu_zero": true,
+    "cycle_post_hide_vram_delta_le_1mb": true,
+    "smtc_policy_live_hot_update": true,
+    "zero_wv2_dlls": true
+  }
+}

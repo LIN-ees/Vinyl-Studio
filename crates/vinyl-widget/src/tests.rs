@@ -6,16 +6,17 @@ use crate::autostart;
 use crate::config::{resolve_config_path_with, FinishKind, PlinthKind, SpeedPreset, WidgetConfig};
 use crate::hud_layout::{
     build_hud_data, compact_source_name, compute_hud_pill_width_dip, compute_hud_placement,
-    is_cursor_in_hover_zone, visual_bounds_rect,
+    format_timecode, hit_test_hud_zone, is_cursor_in_hover_zone, seek_pct_from_x,
+    visual_bounds_rect, HudHitZone, HudSeekState,
 };
 use crate::hud_render::{
     hit_test_hud_button, hud_btn_centers, hud_vertical_layout, HudButton, HudRenderData,
     HudRenderer, HUD_PILL_H, HUD_PILL_W, HUD_SHADOW_PAD,
 };
 use crate::media_source::{
-    are_all_browsers_blocked, friendly_source_name, handle_media_source_cmd,
-    pick_best_session_index, pin_source, toggle_block_browsers, toggle_ignore_source,
-    SessionSummary,
+    are_all_browsers_blocked, friendly_source_name, handle_media_source_cmd, is_browser_source,
+    is_safe_uwp_aumid, pick_best_session_index, pin_source, process_names_for_app_id,
+    toggle_block_browsers, toggle_ignore_source, SessionSummary,
 };
 use crate::win32_shell::{
     CMD_SRC_AUTO, CMD_SRC_BLOCK_BROWSERS, CMD_SRC_CLEAR_BLOCKED, CMD_SRC_IGNORE_CURRENT,
@@ -23,7 +24,10 @@ use crate::win32_shell::{
 };
 use windows::Win32::Foundation::RECT;
 use crate::drag::DragState;
-use crate::palette::{extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab};
+use crate::palette::{
+    curate_hud_accent_rgb, extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab,
+    wcag_contrast_ratio, DARK_AMBER_RGB, LIGHT_AMBER_RGB,
+};
 use crate::physics::{
     angle_for_radius, compute_smtc_progress, desired_frame_interval, hit_test_ndc,
     stylus_pos_for_angle, VirtualGravity, GROOVE_INNER, GROOVE_OUTER, SMTC_NO_DURATION_PROGRESS,
@@ -324,6 +328,7 @@ fn config_atomic_save_and_load_roundtrip() {
         click_through_locked: false,
         adaptive_30fps: true,
         show_hover_hud: false,
+        hud_dynamic_accent: true,
         pinned_source: Some("cloudmusic.exe".to_string()),
         ignored_sources: vec!["msedge.exe".to_string()],
         extra: serde_json::Map::new(),
@@ -600,9 +605,10 @@ fn hud_button_hit_test_is_seamless_and_blank_artist_has_no_orphan_dot() {
         is_playing: false,
         ..Default::default()
     };
-    let hud = build_hud_data(&snap, true, false, [0.89, 0.60, 0.27]);
+    let hud = build_hud_data(&snap, true, false, [0.89, 0.60, 0.27], false, true);
     assert_eq!(hud.formatted_subtitle(), "Edge");
     assert!(!hud.is_playing);
+    assert_eq!(hud.accent_rgb, DARK_AMBER_RGB, "default/no external cover keeps classic Braun amber");
 }
 
 #[test]
@@ -628,6 +634,7 @@ fn hud_compact_source_and_two_segment_long_artist_renders_cleanly() {
         light_theme: true,
         accent_rgb: [0.89, 0.60, 0.27],
         hover_btn: None,
+        ..Default::default()
     };
     assert_eq!(data.formatted_subtitle(), "周杰伦 / 费玉清 feat. 极长联名艺术家 · NetEase");
     let (w, _h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
@@ -749,6 +756,7 @@ fn hud_render_software_d2d_produces_valid_premultiplied_pbgra_dark_and_light() {
             light_theme: light,
             accent_rgb: [0.89, 0.60, 0.27],
             hover_btn: Some(HudButton::PlayPause),
+            ..Default::default()
         };
         let t0 = Instant::now();
         let (w, h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
@@ -833,4 +841,96 @@ fn media_source_menu_cmd_dispatch_updates_policy_cleanly() {
     assert!(cfg.ignored_sources.is_empty());
     assert!(handle_media_source_cmd(CMD_SRC_AUTO, &mut cfg, "", &sessions));
     assert_eq!(cfg.pinned_source, None);
+}
+
+#[test]
+fn oklab_hud_accent_preserves_amber_on_default_prism_and_grayscale() {
+    assert_eq!(curate_hud_accent_rgb([0.1, 0.7, 0.9], false, false, true), DARK_AMBER_RGB);
+    assert_eq!(curate_hud_accent_rgb([0.1, 0.7, 0.9], true, false, true), LIGHT_AMBER_RGB);
+    assert_eq!(curate_hud_accent_rgb([0.1, 0.7, 0.9], false, true, false), DARK_AMBER_RGB);
+    // Low-chroma monochrome cover falls back cleanly to Braun amber.
+    assert_eq!(curate_hud_accent_rgb([0.52, 0.52, 0.53], false, true, true), DARK_AMBER_RGB);
+    assert_eq!(curate_hud_accent_rgb([0.52, 0.52, 0.53], true, true, true), LIGHT_AMBER_RGB);
+}
+
+#[test]
+fn oklab_hud_accent_gamut_maps_and_meets_wcag_contrast_dark_and_light() {
+    let dark_bg = [0.078f32, 0.086, 0.114];
+    let light_bg = [0.980f32, 0.973, 0.961];
+    let samples = [
+        [0.05, 0.25, 1.0],  // pure blue
+        [0.0, 0.95, 0.35],  // neon green
+        [1.0, 0.86, 0.12],  // bright Coldplay yellow
+        [0.75, 0.06, 0.14], // deep crimson
+        [0.10, 0.18, 0.45], // dark navy
+    ];
+    for c in samples {
+        let d = curate_hud_accent_rgb(c, false, true, true);
+        let l = curate_hud_accent_rgb(c, true, true, true);
+        for v in d.iter().chain(l.iter()) {
+            assert!(*v >= 0.0 && *v <= 1.0);
+        }
+        assert!(wcag_contrast_ratio(d, dark_bg) >= 4.5, "dark contrast low for {c:?}: {:?}", d);
+        assert!(wcag_contrast_ratio(l, light_bg) >= 3.8, "light contrast low for {c:?}: {:?}", l);
+    }
+    // Bright yellow on light background must nudge out of muddy olive zone [80°, 115°].
+    let y_light = curate_hud_accent_rgb([1.0, 0.86, 0.12], true, true, true);
+    let lab = rgb_to_oklab(y_light[0], y_light[1], y_light[2]);
+    let h_deg = lab[2].atan2(lab[1]).to_degrees().rem_euclid(360.0);
+    assert!(!(80.0..=115.0).contains(&h_deg), "light yellow stayed muddy at h={h_deg:.1}°");
+}
+
+#[test]
+fn hud_hit_zone_separates_title_and_asymmetric_seek_bar_cleanly() {
+    let mut d = HudRenderData {
+        has_session: true,
+        can_seek: true,
+        progress: Some(0.42),
+        end_sec: 226.0,
+        pill_w: 240.0,
+        ..Default::default()
+    };
+    let pl = HUD_SHADOW_PAD;
+    let pt = HUD_SHADOW_PAD;
+    assert_eq!(hit_test_hud_zone(pl + 40.0, pt + 45.0, &d), HudHitZone::TitleArea);
+    assert_eq!(hit_test_hud_zone(pl + 40.0, pt + 47.5, &d), HudHitZone::ProgressBar);
+    assert_eq!(hit_test_hud_zone(pl + 40.0, pt + 56.0, &d), HudHitZone::ProgressBar);
+    assert!((seek_pct_from_x(pl + 14.0, 240.0) - 0.0).abs() < 1e-4);
+    assert!((seek_pct_from_x(pl + 226.0, 240.0) - 1.0).abs() < 1e-4);
+    d.can_seek = false;
+    assert_eq!(hit_test_hud_zone(pl + 40.0, pt + 49.0, &d), HudHitZone::None);
+}
+
+#[test]
+fn hud_seek_state_throttles_1000hz_drag_and_locks_rubberband() {
+    let mut st = HudSeekState::default();
+    let t0 = Instant::now();
+    assert!(st.should_repaint_drag(t0, 100));
+    assert!(!st.should_repaint_drag(t0 + Duration::from_millis(1), 102), "1000Hz event must throttle");
+    assert!(!st.should_repaint_drag(t0 + Duration::from_millis(20), 100), "same X must skip");
+    assert!(st.should_repaint_drag(t0 + Duration::from_millis(20), 101));
+
+    st.arm_lock(0.75, t0, 5000);
+    assert!((st.resolve_incoming_progress(t0 + Duration::from_millis(200), 0.12, 4900) - 0.75).abs() < 1e-4);
+    // Newer timeline timestamp unlocks immediately.
+    assert!((st.resolve_incoming_progress(t0 + Duration::from_millis(200), 0.74, 5100) - 0.74).abs() < 1e-4);
+}
+
+#[test]
+fn hud_timecode_formatting_handles_mmss_and_hours() {
+    assert_eq!(format_timecode(102.0, 226.0), "01:42 / 03:46");
+    assert_eq!(format_timecode(3725.0, 4200.0), "1:02:05 / 1:10:00");
+}
+
+#[test]
+fn media_source_process_names_and_safe_uwp_aumid_validation() {
+    assert_eq!(process_names_for_app_id("cloudmusic.exe"), vec!["cloudmusic.exe"]);
+    assert_eq!(process_names_for_app_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), vec!["spotify.exe"]);
+    assert_eq!(process_names_for_app_id("308046B0AF4A39CB"), vec!["firefox.exe"]);
+    assert!(is_browser_source("MSEdge"));
+    assert!(is_browser_source("308046B0AF4A39CB"));
+    assert!(!is_browser_source("cloudmusic.exe"));
+    assert!(is_safe_uwp_aumid("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"));
+    assert!(!is_safe_uwp_aumid("Bad!App; calc.exe"));
+    assert!(!is_safe_uwp_aumid("cloudmusic.exe"));
 }

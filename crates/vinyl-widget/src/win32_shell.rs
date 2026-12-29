@@ -38,6 +38,7 @@ pub const WM_MENU_ACTION: u32 = WM_APP + 2;
 pub const WM_CAPTURE_LOST: u32 = WM_APP + 3;
 pub const WM_CONFIG_SYNC_FWD: u32 = WM_APP + 4;
 pub const WM_THEME_CHANGED: u32 = WM_APP + 5;
+pub const WM_HUD_SEEK: u32 = WM_APP + 6;
 
 // Menu command IDs
 pub const CMD_PLAY_PAUSE: usize = 101;
@@ -62,6 +63,7 @@ pub const CMD_TOGGLE_LOCK: usize = 502;
 pub const CMD_OPEN_STUDIO: usize = 503;
 pub const CMD_TOGGLE_AUTOSTART: usize = 504;
 pub const CMD_TOGGLE_HOVER_HUD: usize = 505;
+pub const CMD_TOGGLE_DYNAMIC_ACCENT: usize = 506;
 pub const CMD_QUIT: usize = 599;
 pub const CMD_SRC_AUTO: usize = 600;
 pub const CMD_SRC_BLOCK_BROWSERS: usize = 601;
@@ -98,6 +100,7 @@ pub struct MenuState {
     pub click_through_locked: bool,
     pub autostart: bool,
     pub show_hover_hud: bool,
+    pub hud_dynamic_accent: bool,
     pub active_app_id: String,
     pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
@@ -312,6 +315,7 @@ pub fn show_context_menu(hwnd: HWND) {
             click_through_locked: false,
             autostart: false,
             show_hover_hud: true,
+            hud_dynamic_accent: true,
             active_app_id: String::new(),
             pinned_source: None,
             ignored_sources: Vec::new(),
@@ -386,8 +390,13 @@ pub fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING | lock_f, CMD_TOGGLE_LOCK, w!("Lock Click-Through"));
         let auto_f = if st.autostart { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | auto_f, CMD_TOGGLE_AUTOSTART, w!("Start with Windows"));
-        let hud_f = if st.show_hover_hud { MF_CHECKED } else { MF_UNCHECKED };
-        let _ = AppendMenuW(menu, MF_STRING | hud_f, CMD_TOGGLE_HOVER_HUD, w!("Show Hover HUD"));
+        if let Ok(sub) = CreatePopupMenu() {
+            let hud_f = if st.show_hover_hud { MF_CHECKED } else { MF_UNCHECKED };
+            let dyn_f = if st.hud_dynamic_accent { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(sub, MF_STRING | hud_f, CMD_TOGGLE_HOVER_HUD, w!("Show Hover HUD"));
+            let _ = AppendMenuW(sub, MF_STRING | dyn_f, CMD_TOGGLE_DYNAMIC_ACCENT, w!("Dynamic Accent Color"));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Hover HUD"));
+        }
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));

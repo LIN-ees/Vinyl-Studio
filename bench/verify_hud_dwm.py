@@ -88,6 +88,8 @@ def capture_hud_case(
     plinth: str | None = None,
     no_progress: bool = False,
     long_artist: bool = False,
+    seek_preview: bool = False,
+    accent_demo: bool = False,
 ) -> dict:
     fin = finish or ("holo" if mode == "dark" else "pearl")
     pln = plinth or ("none" if mode == "dark" else "aluminum")
@@ -118,6 +120,10 @@ def capture_hud_case(
         cmd.append("--no-progress")
     if long_artist:
         cmd.append("--long-artist")
+    if seek_preview:
+        cmd.append("--seek-preview")
+    if accent_demo:
+        cmd.append("--accent-demo")
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
     hud_state: dict = {}
@@ -446,20 +452,22 @@ def main() -> None:
     scale = sys_dpi / 96.0
     print(f"[hud_dwm] EXE={EXE} ({EXE.stat().st_size:,} B) | dpi={sys_dpi} | work_area=({wl},{wt},{wr},{wb})", flush=True)
 
-    dark_st = capture_hud_case("hud_dark", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v021_dwm_hud_dark.png")
-    light_st = capture_hud_case("hud_light", "light", 260, (237, 170), "#efece6", (120, 120, 560, 540), RENDERS_DIR / "v021_dwm_hud_light.png")
+    dark_st = capture_hud_case("hud_dark", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_dark.png")
+    light_st = capture_hud_case("hud_light", "light", 260, (237, 170), "#efece6", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_light.png")
 
     s_phys = round(160 * scale)
     wx, wy = wr - s_phys - 32, wb - s_phys - 32
     flip_w, flip_h = 460, 420
-    flip_st = capture_hud_case("hud_flip_clamp", "dark", 160, (wx, wy), "#12141a", (wr - flip_w, wb - flip_h, flip_w, flip_h), RENDERS_DIR / "v021_dwm_hud_flip_clamp.png")
+    flip_st = capture_hud_case("hud_flip_clamp", "dark", 160, (wx, wy), "#12141a", (wr - flip_w, wb - flip_h, flip_w, flip_h), RENDERS_DIR / "v030_dwm_hud_flip_clamp.png")
 
-    noprog_st = capture_hud_case("hud_noprogress", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v021_dwm_hud_noprogress.png", no_progress=True)
-    long220_st = capture_hud_case("hud_long_artist_220", "light", 260, (237, 170), "#efece6", (120, 120, 560, 540), RENDERS_DIR / "v021_dwm_hud_long_artist_220.png", long_artist=True)
-    alum_dark_st = capture_hud_case("aluminum_dark_bg", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v021_dwm_aluminum_dark_bg.png", finish="pearl", plinth="aluminum")
+    noprog_st = capture_hud_case("hud_noprogress", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_noprogress.png", no_progress=True)
+    long220_st = capture_hud_case("hud_long_artist_220", "light", 260, (237, 170), "#efece6", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_long_artist_220.png", long_artist=True)
+    alum_dark_st = capture_hud_case("aluminum_dark_bg", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_aluminum_dark_bg.png", finish="pearl", plinth="aluminum")
+    seek_st = capture_hud_case("hud_seek_timecode", "dark", 260, (237, 170), "#12141a", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_seek_timecode.png", seek_preview=True)
+    dyn_light_st = capture_hud_case("hud_dynamic_accent_light", "light", 260, (237, 170), "#efece6", (120, 120, 560, 540), RENDERS_DIR / "v030_dwm_hud_dynamic_accent_light.png", long_artist=True, accent_demo=True)
 
     m_phys = round(260 * scale)
-    glow_check = check_aluminum_dark_shadow_no_glow(RENDERS_DIR / "v021_dwm_aluminum_dark_bg.png", (120, 120, 560, 540), (237, 170), m_phys)
+    glow_check = check_aluminum_dark_shadow_no_glow(RENDERS_DIR / "v030_dwm_aluminum_dark_bg.png", (120, 120, 560, 540), (237, 170), m_phys)
     print(f"[hud_dwm] aluminum_dark_shadow_check={glow_check}", flush=True)
 
     bench = run_idle_bench()
@@ -476,6 +484,8 @@ def main() -> None:
         "hud_light_220dip_flush_below": light_st.get("visible") == "true" and light_st.get("flipped_above") == "false" and light_st.get("pill_w_dip") == 220,
         "hud_noprogress_visible_below": noprog_st.get("visible") == "true" and noprog_st.get("flipped_above") == "false",
         "hud_long_artist_220dip": long220_st.get("visible") == "true" and long220_st.get("pill_w_dip") == 220,
+        "hud_seek_timecode_visible": seek_st.get("visible") == "true" and seek_st.get("pill_w_dip") == 240,
+        "hud_dynamic_accent_light_visible": dyn_light_st.get("visible") == "true" and dyn_light_st.get("pill_w_dip") == 220,
         "aluminum_dark_bg_no_brown_glow": glow_check["ok"],
         "hud_160_220dip_flipped_above": flip_st.get("flipped_above") == "true" and flip_st.get("pill_w_dip") == 220,
         "hud_160_clamped_inside_work_right": flip_rect[2] <= wr,
@@ -497,26 +507,27 @@ def main() -> None:
         "work_area": [wl, wt, wr, wb],
         "dark": dark_st, "light": light_st, "flip_clamp": flip_st,
         "noprogress": noprog_st, "long_artist_220": long220_st, "aluminum_dark_bg": alum_dark_st,
+        "seek_timecode": seek_st, "dynamic_accent_light": dyn_light_st,
         "aluminum_dark_shadow_check": glow_check,
         "bench": bench,
         "cycle": {**cycle, "vram_delta_mb": c_vram_delta, "ws_delta_mb": c_ws_delta},
         "policy": policy,
         "gates": gates,
     }
-    (BENCH_DIR / "cut_v021_results.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    (BENCH_DIR / "cut_v030_results.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     md = [
-        "# Vinyl Studio — v0.2.1 质感统一、响应式胶囊与双段排版实证报告",
+        "# Vinyl Studio — v0.3.0 微交互、Seek 时间码与 OKLab 动态强调色实证报告",
         "",
         f"> 生成时间：`{payload['timestamp']}` · EXE = **`{EXE.name}` `{exe_b:,} B` ({exe_b / 1_048_576:.2f} MiB)** · 工作区：`({wl},{wt},{wr},{wb})`",
         "",
         "## 1. 懒加载与闲时零功耗核查（`325² Holo`，未悬停）",
         "",
-        "| 指标 | v0.2.0 基线 | v0.2.1 实测 |",
+        "| 指标 | v0.2.1 基线 | v0.3.0 实测 |",
         "| :--- | :---: | :---: |",
         f"| `HUD_LAZY_INIT` | `false` | **`{bench['hud_lazy_init']}`** |",
-        f"| `idle` Private WS (MB) | `96.85` | **`{idle.get('priv_ws_med_mb', 0)}`** |",
-        f"| `idle` Shared VRAM (MB) | `82.21` | **`{idle.get('shr_vram_med_mb', 0)}`** |",
+        f"| `idle` Private WS (MB) | `96.89` | **`{idle.get('priv_ws_med_mb', 0)}`** |",
+        f"| `idle` Shared VRAM (MB) | `82.22` | **`{idle.get('shr_vram_med_mb', 0)}`** |",
         f"| `idle` CPU 单核 % | `0.0%` | **`{idle.get('cpu_core_avg_pct', 0)}%`** |",
         f"| `idle` GPU 3D % | `0.0%` | **`{idle.get('gpu_3d_avg_pct', 0)}%`** |",
         f"| WebView2 DLLs | `0` | **`{len(bench['wv2_dlls'])}`** |",
@@ -544,14 +555,16 @@ def main() -> None:
         "## 4. 截图坐标明细",
         "",
         f"- Dark (`260px` naked, `240 DIP`): `{dark_st}`",
-        f"- Light (`260px` aluminum, `220 DIP` flush): `{light_st}`",
+        f"- Light (`260px` aluminum, `220 DIP`): `{light_st}`",
         f"- Flip+Clamp (`160px` bottom-right, `220 DIP`): `{flip_st}`",
         f"- No-Progress (`260px` naked, `end_sec=0`): `{noprog_st}`",
         f"- Long Artist (`260px` aluminum, `220 DIP`): `{long220_st}`",
         f"- Aluminum on `#12141A`: `{alum_dark_st}`",
+        f"- Seek Timecode (`260px` naked, `4.5px` + `01:35 / 03:46` + dynamic accent): `{seek_st}`",
+        f"- Dynamic Accent Light (`260px` aluminum, `220 DIP`): `{dyn_light_st}`",
         "",
     ])
-    out_md = BENCH_DIR / "V021_REPORT.md"
+    out_md = BENCH_DIR / "V030_REPORT.md"
     out_md.write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"\n[hud_dwm] DONE -> {out_md} | all_pass={all(gates.values())} | gates={gates}", flush=True)
 

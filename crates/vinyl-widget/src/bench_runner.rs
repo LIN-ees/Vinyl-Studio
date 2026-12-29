@@ -59,6 +59,8 @@ pub struct CliOpts {
     pub hud_cycle_test: bool,
     pub hud_no_progress: bool,
     pub hud_long_artist: bool,
+    pub hud_seek_preview: bool,
+    pub hud_accent_demo: bool,
     pub logical_size_override: Option<u32>,
     pub hud_preview_sec: u64,
 }
@@ -82,6 +84,8 @@ pub fn parse_cli() -> CliOpts {
         hud_cycle_test: false,
         hud_no_progress: false,
         hud_long_artist: false,
+        hud_seek_preview: false,
+        hud_accent_demo: false,
         logical_size_override: None,
         hud_preview_sec: 4,
     };
@@ -118,6 +122,8 @@ pub fn parse_cli() -> CliOpts {
             "--hud-cycle-test" => opts.hud_cycle_test = true,
             "--no-progress" => opts.hud_no_progress = true,
             "--long-artist" => opts.hud_long_artist = true,
+            "--seek-preview" => opts.hud_seek_preview = true,
+            "--accent-demo" => opts.hud_accent_demo = true,
             "--logical-size" => opts.logical_size_override = it.next().and_then(|v| v.parse().ok()),
             "--preview-sec" => opts.hud_preview_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(4),
             "--plinth" => {
@@ -350,10 +356,10 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
             match ev {
                 SmtcEvent::State(s) => {
                     emit(&format!(
-                        "[+{:.0}ms] STATE app={} playing={} title={:?} artist={:?} prog={:.3} end={:.2}s toggle={} next={} prev={}",
+                        "[+{:.0}ms] STATE app={} playing={} title={:?} artist={:?} prog={:.3} end={:.2}s toggle={} next={} prev={} can_seek={}",
                         t0.elapsed().as_secs_f64() * 1000.0,
                         s.app_id, s.is_playing, s.title, s.artist, s.progress, s.end_sec,
-                        s.can_toggle, s.can_next, s.can_prev
+                        s.can_toggle, s.can_next, s.can_prev, s.can_seek
                     ));
                     initial_state = Some(s);
                 }

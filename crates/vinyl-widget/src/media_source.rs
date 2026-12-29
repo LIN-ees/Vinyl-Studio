@@ -121,6 +121,91 @@ pub fn friendly_source_name(app_id: &str) -> String {
     }
 }
 
+/// Shortens verbose player labels inside compact `<= 225 DIP` pills so artist names keep breathing room.
+pub fn compact_source_name(friendly: &str) -> &str {
+    match friendly {
+        "NetEase Music" => "NetEase",
+        "QQ Music" => "QQ",
+        "Apple Music" => "Apple",
+        "YouTube Music" => "YT Music",
+        "KuGou Music" => "KuGou",
+        "KuWo Music" => "KuWo",
+        other => other,
+    }
+}
+
+pub fn is_browser_source(app_id: &str) -> bool {
+    BROWSER_PATTERNS.iter().any(|b| matches_source(app_id, b))
+}
+
+/// Strict allowlist preventing shell/activation injection from external SMTC AUMID strings.
+pub fn is_safe_uwp_aumid(app_id: &str) -> bool {
+    let s = app_id.trim();
+    !s.is_empty()
+        && s.len() <= 256
+        && s.contains('!')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'!'))
+}
+
+/// Maps an SMTC `SourceAppUserModelId` to candidate lowercase Windows `.exe` basenames.
+pub fn process_names_for_app_id(app_id: &str) -> Vec<String> {
+    let lower = app_id.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return Vec::new();
+    }
+    let known: &[&str] = if lower.contains("cloudmusic") {
+        &["cloudmusic.exe"]
+    } else if lower.contains("spotify") {
+        &["spotify.exe"]
+    } else if lower.contains("qqmusic") {
+        &["qqmusic.exe"]
+    } else if lower.contains("applemusic") || lower.contains("itunes") {
+        &["applemusic.exe", "itunes.exe"]
+    } else if lower.contains("foobar2000") {
+        &["foobar2000.exe"]
+    } else if lower.contains("potplayer") {
+        &["potplayermini64.exe", "potplayermini.exe", "potplayer.exe"]
+    } else if lower.contains("kugou") {
+        &["kugou.exe"]
+    } else if lower.contains("kwmusic") || lower.contains("kuwo") {
+        &["kwmusic.exe"]
+    } else if lower.contains("musicbee") {
+        &["musicbee.exe"]
+    } else if lower.contains("vlc") {
+        &["vlc.exe"]
+    } else if lower.contains("msedge") {
+        &["msedge.exe"]
+    } else if lower.contains("chrome") {
+        &["chrome.exe"]
+    } else if lower.contains("firefox") || lower.contains("308046b0af4a39cb") {
+        &["firefox.exe"]
+    } else if lower.contains("brave") {
+        &["brave.exe"]
+    } else if lower.contains("opera") {
+        &["opera.exe"]
+    } else if lower.contains("vivaldi") {
+        &["vivaldi.exe"]
+    } else if lower.contains("arc") {
+        &["arc.exe"]
+    } else {
+        &[]
+    };
+    if !known.is_empty() {
+        return known.iter().map(|s| (*s).to_string()).collect();
+    }
+    let tail = lower.rsplit(['\\', '/']).next().unwrap_or(&lower);
+    let no_bang = tail.split('!').next().unwrap_or(tail);
+    let stem = no_bang.split('_').next().unwrap_or(no_bang).trim();
+    if stem.is_empty() {
+        Vec::new()
+    } else if stem.ends_with(".exe") {
+        vec![stem.to_string()]
+    } else {
+        vec![format!("{stem}.exe")]
+    }
+}
+
 /// Deterministic SMTC session selector:
 /// - When `pinned_source` is set: ONLY matches that source (stays offline `None` if absent;
 ///   never hijacked by browsers).

@@ -19,20 +19,22 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, KillTimer,
-    PostMessageW, RegisterClassW, SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow,
-    HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, HTTRANSPARENT, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_DPICHANGED, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
+    UpdateLayeredWindow, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, HTTRANSPARENT, IDC_HAND,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub use crate::hud_layout::{
     build_hud_data, compute_hud_placement, is_cursor_in_hover_zone, HudPlacement,
 };
-use crate::hud_render::{hit_test_hud_button, HudButton, HudRenderData, HudRenderer};
-use crate::win32_shell::{CMD_NEXT, CMD_PLAY_PAUSE, CMD_PREV, WM_MENU_ACTION};
+use crate::hud_layout::{hit_test_hud_zone, HudHitZone, HudSeekState};
+use crate::hud_render::{HudRenderData, HudRenderer};
 
 const HUD_CLASS_NAME: windows::core::PCWSTR = w!("VinylStudioHudPill");
 const TIMER_ID: usize = 1;
@@ -41,11 +43,11 @@ const TIMER_STEADY_MS: u32 = 50;
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
 const FADE_DURATION_SEC: f32 = 0.160;
 
-struct HudRuntime {
-    owner_hwnd: HWND,
-    hud_hwnd: HWND,
+pub(crate) struct HudRuntime {
+    pub(crate) owner_hwnd: HWND,
+    pub(crate) hud_hwnd: HWND,
     renderer: HudRenderer,
-    dpi: u32,
+    pub(crate) dpi: u32,
     has_plinth: bool,
     placement: HudPlacement,
     alpha: u8,
@@ -54,9 +56,11 @@ struct HudRuntime {
     target_alpha: u8,
     leave_since: Option<Instant>,
     timer_ms: u32,
-    preview_pinned: bool,
-    last_data: HudRenderData,
-    last_progress_tick: Instant,
+    pub(crate) preview_pinned: bool,
+    pub(crate) last_data: HudRenderData,
+    pub(crate) last_progress_tick: Instant,
+    pub(crate) seek: HudSeekState,
+    last_zone: HudHitZone,
     mem_dc: HDC,
     hbmp: HBITMAP,
     dib_bits: *mut u8,
@@ -148,7 +152,7 @@ impl HudRuntime {
         self.placement = compute_hud_placement(wr, work, self.dpi, self.has_plinth);
     }
 
-    fn paint_and_upload(&mut self, data: &HudRenderData) -> bool {
+    pub(crate) fn paint_and_upload(&mut self, data: &HudRenderData) -> bool {
         let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, data) else {
             return false;
         };
@@ -228,13 +232,24 @@ impl HudRuntime {
         }
     }
 
-    fn hide_now(&mut self) {
+    pub(crate) fn hide_now(&mut self) {
+        if self.seek.is_seeking {
+            self.seek.is_seeking = false;
+            self.seek.preview_pct = None;
+            unsafe { let _ = ReleaseCapture(); }
+        }
         self.set_timer_ms(0);
         self.alpha = 0;
         self.fade_from = 0;
         self.target_alpha = 0;
         self.leave_since = None;
+        self.last_zone = HudHitZone::None;
         self.last_data.hover_btn = None;
+        self.last_data.hover_title = false;
+        self.last_data.bar_expand = 0.0;
+        self.last_data.seek_preview_pct = None;
+        self.seek.bar_expand = 0.0;
+        self.seek.bar_expand_target = 0.0;
         unsafe {
             let _ = ShowWindow(self.hud_hwnd, SW_HIDE);
         }
@@ -244,6 +259,7 @@ impl HudRuntime {
         if self.preview_pinned {
             return;
         }
+        let now = Instant::now();
         let mut pt = POINT::default();
         let mut wr = RECT::default();
         if unsafe { GetCursorPos(&mut pt) }.is_err()
@@ -253,33 +269,56 @@ impl HudRuntime {
             return;
         }
 
-        let inside = is_cursor_in_hover_zone((pt.x, pt.y), wr, &self.placement, self.dpi, self.has_plinth);
-        if inside {
+        let mut dirty = false;
+        if self.seek.is_seeking {
+            // Freeze hide timer completely while user scrubs (even outside pill bounds).
             self.leave_since = None;
             self.set_target_alpha(255);
-            let scale = self.dpi.max(96) as f32 / 96.0;
-            let lx = (pt.x - self.placement.win_x) as f32 / scale;
-            let ly = (pt.y - self.placement.win_y) as f32 / scale;
-            let next_hover = hit_test_hud_button(lx, ly, &self.last_data);
-            if next_hover != self.last_data.hover_btn {
-                self.last_data.hover_btn = next_hover;
-                let data_clone = self.last_data.clone();
-                self.paint_and_upload(&data_clone);
-            }
+            self.seek.set_expand_target(1.0, now);
         } else {
-            if self.leave_since.is_none() {
-                self.leave_since = Some(Instant::now());
-            }
-            if let Some(since) = self.leave_since {
-                if since.elapsed() >= LEAVE_DELAY {
-                    self.set_target_alpha(0);
+            let inside = is_cursor_in_hover_zone((pt.x, pt.y), wr, &self.placement, self.dpi, self.has_plinth);
+            if inside {
+                self.leave_since = None;
+                self.set_target_alpha(255);
+                let scale = self.dpi.max(96) as f32 / 96.0;
+                let lx = (pt.x - self.placement.win_x) as f32 / scale;
+                let ly = (pt.y - self.placement.win_y) as f32 / scale;
+                let zone = hit_test_hud_zone(lx, ly, &self.last_data);
+                self.last_zone = zone;
+                let next_btn = match zone { HudHitZone::Button(b) => Some(b), _ => None };
+                let next_title = matches!(zone, HudHitZone::TitleArea);
+                if next_btn != self.last_data.hover_btn || next_title != self.last_data.hover_title {
+                    self.last_data.hover_btn = next_btn;
+                    self.last_data.hover_title = next_title;
+                    dirty = true;
                 }
+                self.seek.set_expand_target(if matches!(zone, HudHitZone::ProgressBar) { 1.0 } else { 0.0 }, now);
+            } else {
+                self.last_zone = HudHitZone::None;
+                if self.leave_since.is_none() {
+                    self.leave_since = Some(now);
+                }
+                if let Some(since) = self.leave_since {
+                    if since.elapsed() >= LEAVE_DELAY {
+                        self.set_target_alpha(0);
+                    }
+                }
+                if self.last_data.hover_btn.is_some() || self.last_data.hover_title {
+                    self.last_data.hover_btn = None;
+                    self.last_data.hover_title = false;
+                    dirty = true;
+                }
+                self.seek.set_expand_target(0.0, now);
             }
-            if self.last_data.hover_btn.is_some() {
-                self.last_data.hover_btn = None;
-                let data_clone = self.last_data.clone();
-                self.paint_and_upload(&data_clone);
-            }
+        }
+
+        if self.seek.step_expand(now) {
+            self.last_data.bar_expand = self.seek.bar_expand;
+            dirty = true;
+        }
+        if dirty {
+            let data_clone = self.last_data.clone();
+            self.paint_and_upload(&data_clone);
         }
 
         if self.alpha != self.target_alpha {
@@ -304,14 +343,17 @@ impl HudRuntime {
             self.hide_now();
             return;
         }
-        self.set_timer_ms(if self.alpha != self.target_alpha {
+        self.set_timer_ms(if self.alpha != self.target_alpha || self.seek.is_expanding() {
             TIMER_FADE_MS
         } else {
             TIMER_STEADY_MS
         });
 
-        // Smooth live progress extrapolation only when visible, playing, and real duration > 0.
+        // Smooth live progress extrapolation only when visible, playing, not scrubbing, and unlocked.
+        let lock_active = self.seek.lock_until.is_some_and(|u| now < u);
         if self.alpha > 0
+            && !self.seek.is_seeking
+            && !lock_active
             && self.last_data.has_session
             && self.last_data.is_playing
             && self.last_data.end_sec > 0.0
@@ -319,7 +361,7 @@ impl HudRuntime {
         {
             if let Some(p) = self.last_data.progress {
                 let dt = self.last_progress_tick.elapsed().as_secs_f64();
-                self.last_progress_tick = Instant::now();
+                self.last_progress_tick = now;
                 let next_p = (p + (dt / self.last_data.end_sec) as f32).clamp(0.0, 1.0);
                 if (next_p - p).abs() >= 0.001 {
                     self.last_data.progress = Some(next_p);
@@ -327,21 +369,6 @@ impl HudRuntime {
                     self.paint_and_upload(&data_clone);
                 }
             }
-        }
-    }
-
-    fn on_left_click(&self, lparam: LPARAM) {
-        let sx = (lparam.0 & 0xFFFF) as i16 as f32;
-        let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-        let scale = self.dpi.max(96) as f32 / 96.0;
-        let cmd = match hit_test_hud_button(sx / scale, sy / scale, &self.last_data) {
-            Some(HudButton::Prev) => CMD_PREV,
-            Some(HudButton::PlayPause) => CMD_PLAY_PAUSE,
-            Some(HudButton::Next) => CMD_NEXT,
-            None => return,
-        };
-        unsafe {
-            let _ = PostMessageW(Some(self.owner_hwnd), WM_MENU_ACTION, WPARAM(cmd), LPARAM(0));
         }
     }
 }
@@ -374,6 +401,22 @@ extern "system" fn hud_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             });
             return LRESULT(if hit { HTCLIENT as isize } else { HTTRANSPARENT as isize });
         }
+        WM_SETCURSOR => {
+            let hand = HUD_RT.with(|slot| {
+                slot.borrow().as_ref().is_some_and(|rc| {
+                    let rt = rc.borrow();
+                    rt.seek.is_seeking || matches!(rt.last_zone, HudHitZone::TitleArea | HudHitZone::ProgressBar)
+                })
+            });
+            if hand {
+                unsafe {
+                    if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                        SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+        }
         WM_TIMER if wparam.0 == TIMER_ID => {
             HUD_RT.with(|slot| {
                 if let Some(rc) = slot.borrow().as_ref().cloned() {
@@ -382,10 +425,34 @@ extern "system" fn hud_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             });
             return LRESULT(0);
         }
+        WM_LBUTTONDOWN => {
+            HUD_RT.with(|slot| {
+                if let Some(rc) = slot.borrow().as_ref().cloned() {
+                    rc.borrow_mut().on_left_down(lparam);
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            HUD_RT.with(|slot| {
+                if let Some(rc) = slot.borrow().as_ref().cloned() {
+                    rc.borrow_mut().on_mouse_move(lparam);
+                }
+            });
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             HUD_RT.with(|slot| {
                 if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow().on_left_click(lparam);
+                    rc.borrow_mut().on_left_up(lparam);
+                }
+            });
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            HUD_RT.with(|slot| {
+                if let Some(rc) = slot.borrow().as_ref().cloned() {
+                    rc.borrow_mut().on_cancel_seek();
                 }
             });
             return LRESULT(0);
@@ -522,6 +589,8 @@ impl HudController {
             preview_pinned: false,
             last_data: HudRenderData::default(),
             last_progress_tick: Instant::now(),
+            seek: HudSeekState::default(),
+            last_zone: HudHitZone::None,
             mem_dc: HDC::default(),
             hbmp: HBITMAP::default(),
             dib_bits: std::ptr::null_mut(),
@@ -601,7 +670,7 @@ impl HudController {
         Some(rt.placement)
     }
 
-    pub fn update_data_if_visible(&mut self, mut data: HudRenderData) {
+    pub fn update_data_if_visible(&mut self, mut data: HudRenderData, timeline_updated_ms: u64) {
         if !self.is_visible() {
             return;
         }
@@ -610,6 +679,13 @@ impl HudController {
             let mut rt = rc.borrow_mut();
             data.pill_w = rt.placement.pill_w_dip as f32;
             data.hover_btn = rt.last_data.hover_btn;
+            data.hover_title = rt.last_data.hover_title;
+            data.bar_expand = rt.seek.bar_expand;
+            data.seek_preview_pct = rt.seek.preview_pct;
+            if let Some(inc) = data.progress {
+                let resolved = rt.seek.resolve_incoming_progress(Instant::now(), inc, timeline_updated_ms);
+                data.progress = Some(resolved);
+            }
             if rt.last_data != data {
                 rt.last_data = data.clone();
                 rt.last_progress_tick = Instant::now();

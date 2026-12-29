@@ -1,11 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app_commands;
+mod app_focus;
 mod autostart;
 mod bench_runner;
 mod config;
 mod drag;
 mod hud;
+mod hud_input;
 mod hud_layout;
 mod hud_render;
 mod media_source;
@@ -40,7 +42,7 @@ use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use win32_shell::{
     acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
     is_system_light_theme, set_hit_test_state, show_context_menu, SingleInstanceGuard, TrayIcon,
-    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_MENU_ACTION, WM_THEME_CHANGED,
+    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_HUD_SEEK, WM_MENU_ACTION, WM_THEME_CHANGED,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
@@ -65,6 +67,7 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 enum WidgetEvent {
     Smtc(SmtcEvent),
     MenuCmd(usize),
+    HudSeek(f32),
     CaptureLost,
     ConfigReload,
     ThemeChanged,
@@ -94,6 +97,11 @@ extern "system" fn menu_forward_subclass(
     }
     if msg == WM_THEME_CHANGED {
         if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ThemeChanged); }
+        return LRESULT(0);
+    }
+    if msg == WM_HUD_SEEK {
+        let pct = (wparam.0 as f32 / 10_000.0).clamp(0.0, 1.0);
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::HudSeek(pct)); }
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -134,6 +142,8 @@ pub(crate) struct WidgetApp {
 
     pub(crate) bench: BenchRunner,
     pub(crate) resize_hud_resume: Option<Instant>,
+    pub(crate) seek_lock_until: Option<Instant>,
+    pub(crate) seek_lock_epoch_ms: u64,
     cycle_stage: u8,
 }
 
@@ -322,6 +332,8 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 light,
                 self.cli.hud_no_progress,
                 self.cli.hud_long_artist,
+                self.cli.hud_seek_preview,
+                self.cli.hud_accent_demo,
             );
             if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
                 emit(&format!(
@@ -364,8 +376,15 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WidgetEvent) {
         match event {
-            WidgetEvent::Smtc(SmtcEvent::State(snap)) => {
+            WidgetEvent::Smtc(SmtcEvent::State(mut snap)) => {
                 let was_playing = self.smtc_state.is_playing;
+                if let Some(until) = self.seek_lock_until {
+                    if Instant::now() < until && snap.timeline_updated_ms <= self.seek_lock_epoch_ms {
+                        snap.progress = self.smtc_state.progress;
+                    } else {
+                        self.seek_lock_until = None;
+                    }
+                }
                 self.smtc_state = snap.clone();
                 if snap.has_session {
                     self.motor.is_powered = snap.is_playing;
@@ -384,7 +403,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.sync_shell_state();
                 self.draw_now();
                 let hud_data = self.build_hud_data();
-                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, snap.timeline_updated_ms); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
                 self.smtc_palette = Some(palette);
@@ -393,7 +412,8 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 }
                 self.draw_now();
                 let hud_data = self.build_hud_data();
-                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
+                let ts = self.smtc_state.timeline_updated_ms;
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
                 self.smtc_palette = None;
@@ -402,7 +422,27 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 }
                 self.draw_now();
                 let hud_data = self.build_hud_data();
-                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
+                let ts = self.smtc_state.timeline_updated_ms;
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
+            }
+            WidgetEvent::HudSeek(pct) => {
+                if self.smtc_state.has_session && self.smtc_state.can_seek && self.smtc_state.end_sec > 0.0 {
+                    let epoch_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    self.seek_lock_until = Some(Instant::now() + Duration::from_millis(750));
+                    self.seek_lock_epoch_ms = epoch_ms;
+                    self.smtc_state.progress = pct;
+                    if self.smtc_state.is_playing {
+                        self.tonearm.sync_track_progress(pct);
+                    }
+                    let ticks = (pct as f64 * self.smtc_state.end_sec * 10_000_000.0).round() as i64;
+                    if let Some(ref s) = self.smtc {
+                        s.send(SmtcCommand::SeekPosition(ticks));
+                    }
+                    self.draw_now();
+                }
             }
             WidgetEvent::Smtc(SmtcEvent::SessionsList(list)) => {
                 self.sessions = list;
@@ -738,6 +778,8 @@ fn main() {
         last_click: None,
         bench: BenchRunner::new(now),
         resize_hud_resume: None,
+        seek_lock_until: None,
+        seek_lock_epoch_ms: 0,
         cycle_stage: 0,
     };
     event_loop.run_app(&mut app).expect("run_app");
