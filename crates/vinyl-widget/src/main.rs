@@ -28,14 +28,13 @@ use std::time::{Duration, Instant};
 
 use bench_runner::{
     attach_parent_console_if_cli, decode_default_cover_rgba, emit, parse_cli, run_render_audit,
-    run_smtc_live_test, BenchAction, BenchRunner, BenchStage, CliOpts,
+    run_smtc_live_test, BenchRunner, CliOpts,
 };
 use config::{
     resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
 use drag::{DragEnd, DragPoll, DragState};
 use hud::HudController;
-use hud_render::{sample_preview_hud_data, sample_preview_hud_data_custom};
 use media_source::SessionSummary;
 use palette::VinylPalette;
 use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
@@ -125,9 +124,9 @@ pub(crate) struct WidgetApp {
     pub(crate) tonearm: TonearmKinematics,
     pub(crate) gravity: VirtualGravity,
     pub(crate) local_playing: bool,
-    accum_time: f32,
-    last_step: Instant,
-    next_frame: Instant,
+    pub(crate) accum_time: f32,
+    pub(crate) last_step: Instant,
+    pub(crate) next_frame: Instant,
     first_frame_sent: bool,
 
     modifiers: ModifiersState,
@@ -140,7 +139,7 @@ pub(crate) struct WidgetApp {
     pub(crate) seek_lock_until: Option<Instant>,
     pub(crate) seek_lock_epoch_ms: u64,
     pub(crate) system_suspended: bool,
-    cycle_stage: u8,
+    pub(crate) cycle_stage: u8,
 }
 
 impl WidgetApp {
@@ -318,37 +317,13 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             None
         };
 
-        let mut hud_ctrl = HudController::new(
+        let hud_ctrl = HudController::new(
             hwnd,
             self.cfg.always_on_top,
             is_system_light_theme(),
             self.cfg.show_hover_hud,
             self.cfg.plinth.has_plinth(),
         );
-        if let Some(ref mode) = self.cli.hud_preview {
-            let light = mode.eq_ignore_ascii_case("light");
-            let data = sample_preview_hud_data_custom(
-                light,
-                self.cli.hud_no_progress,
-                self.cli.hud_long_artist,
-                self.cli.hud_seek_preview,
-                self.cli.hud_accent_demo,
-            );
-            // Match playing HUD state in CLI preview shots (tonearm dropped + plinth LED lit).
-            self.local_playing = true;
-            self.motor.theta = 0.42;
-            self.tonearm.snap_tracking(data.progress.unwrap_or(0.28));
-            if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
-                emit(&format!(
-                    "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{}",
-                    hud_ctrl.is_initialized(),
-                    hud_ctrl.is_visible(),
-                    pl.flipped_above,
-                    pl.pill_w_dip,
-                    pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom
-                ));
-            }
-        }
 
         self.window = Some(window);
         self.hwnd = Some(hwnd);
@@ -360,15 +335,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         self.next_frame = self.last_step;
         self.bench = BenchRunner::new(self.last_step);
 
-        if self.cli.bench_mode {
-            self.motor.is_powered = true;
-            self.tonearm.command_play(0.34);
-            if self.cli.bench_shake && self.cfg.finish == FinishKind::Liquid {
-                self.gravity.inject_shake(2.6, -1.9);
-            }
-            let fs0 = self.renderer.as_ref().map_or(0, |r| r.fluid_steps());
-            self.bench.start_spin60(self.last_step, fs0);
-        }
+        self.init_cli_modes();
 
         self.sync_shell_state();
         self.draw_now();
@@ -555,85 +522,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         }
         let now = Instant::now();
 
-        if self.cli.bench_mode {
-            match self.bench.poll(
-                now,
-                self.next_frame,
-                self.cli.bench_spin60_sec,
-                self.cli.bench_spin30_sec,
-                self.cli.bench_idle_sec,
-            ) {
-                BenchAction::TickAndWait(frame_step) => {
-                    let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
-                    self.last_step = now;
-                    self.accum_time += dt;
-                    self.motor.step(dt);
-                    self.tonearm.step(dt);
-                    if self.cfg.finish == FinishKind::Liquid {
-                        self.gravity.step(dt, self.motor.visual_omega);
-                    }
-                    self.draw_now();
-                    self.next_frame += frame_step;
-                    if self.next_frame < now {
-                        self.next_frame = now + frame_step;
-                    }
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
-                }
-                BenchAction::WaitUntil(deadline) => {
-                    if self.bench.stage == BenchStage::Spin30 && deadline == now {
-                        self.last_step = now;
-                        self.next_frame = now;
-                    }
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
-                }
-                BenchAction::Exit => {
-                    let lazy_init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
-                    emit(&format!("HUD_LAZY_INIT={lazy_init}"));
-                    event_loop.exit();
-                }
-            }
-            return;
-        }
-
-        if self.cli.hud_cycle_test {
-            let elapsed = now.duration_since(self.last_step);
-            if self.cycle_stage == 0 {
-                self.cycle_stage = 1;
-                let init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
-                emit(&format!("CYCLE_STAGE=pre_hover HUD_LAZY_INIT={init}"));
-            } else if self.cycle_stage == 1 && elapsed >= Duration::from_secs(2) {
-                self.cycle_stage = 2;
-                if let Some(ref mut h) = self.hud {
-                    let _ = h.show_preview_pinned(sample_preview_hud_data(false), false);
-                    emit(&format!("CYCLE_STAGE=shown HUD_LAZY_INIT={}", h.is_initialized()));
-                }
-            } else if self.cycle_stage == 2 && elapsed >= Duration::from_secs(4) {
-                self.cycle_stage = 3;
-                if let Some(ref mut h) = self.hud {
-                    h.hide_immediately();
-                    emit(&format!("CYCLE_STAGE=post_hide HUD_VISIBLE={}", h.is_visible()));
-                }
-            } else if self.cycle_stage == 3 && elapsed >= Duration::from_secs(12) {
-                emit("CYCLE_STAGE=done");
-                event_loop.exit();
-                return;
-            }
-            let next_dl = match self.cycle_stage {
-                1 => self.last_step + Duration::from_secs(2),
-                2 => self.last_step + Duration::from_secs(4),
-                _ => self.last_step + Duration::from_secs(12),
-            };
-            event_loop.set_control_flow(ControlFlow::WaitUntil(next_dl));
-            return;
-        }
-
-        if self.cli.hud_preview.is_some() {
-            let deadline = self.last_step + Duration::from_secs(self.cli.hud_preview_sec);
-            if now >= deadline {
-                event_loop.exit();
-            } else {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
-            }
+        if self.poll_cli_modes(event_loop, now) {
             return;
         }
 

@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::config::{FinishKind, PlinthKind};
+use crate::hud_render::{sample_preview_hud_data, sample_preview_hud_data_custom};
 use crate::physics::angle_for_progress;
 use crate::renderer::VinylRenderer;
 use crate::smtc::{crop_cover_square_rgba, spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcSnapshot};
+use crate::WidgetApp;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 const DEFAULT_PRISM_PNG: &[u8] = include_bytes!("../assets/default_cover_prism.png");
 
@@ -433,4 +436,134 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
     }
     handle.send(SmtcCommand::Shutdown);
     std::thread::sleep(Duration::from_millis(100));
+}
+
+impl WidgetApp {
+    /// Initializes CLI preview (`--hud-preview`) or benchmark (`--bench-mode`) state after HUD
+    /// and renderer are attached.
+    pub(crate) fn init_cli_modes(&mut self) {
+        if let Some(ref mode) = self.cli.hud_preview.clone() {
+            let light = mode.eq_ignore_ascii_case("light");
+            let data = sample_preview_hud_data_custom(
+                light,
+                self.cli.hud_no_progress,
+                self.cli.hud_long_artist,
+                self.cli.hud_seek_preview,
+                self.cli.hud_accent_demo,
+            );
+            // Match playing HUD state in CLI preview shots (tonearm dropped + plinth LED lit).
+            self.local_playing = true;
+            self.motor.theta = 0.42;
+            self.tonearm.snap_tracking(data.progress.unwrap_or(0.28));
+            if let Some(ref mut hud_ctrl) = self.hud {
+                if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
+                    emit(&format!(
+                        "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{}",
+                        hud_ctrl.is_initialized(),
+                        hud_ctrl.is_visible(),
+                        pl.flipped_above,
+                        pl.pill_w_dip,
+                        pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom
+                    ));
+                }
+            }
+        }
+        if self.cli.bench_mode {
+            self.motor.is_powered = true;
+            self.tonearm.command_play(0.34);
+            if self.cli.bench_shake && self.cfg.finish == FinishKind::Liquid {
+                self.gravity.inject_shake(2.6, -1.9);
+            }
+            let fs0 = self.renderer.as_ref().map_or(0, |r| r.fluid_steps());
+            self.bench.start_spin60(self.last_step, fs0);
+        }
+    }
+
+    /// Runs `bench_mode`, `hud_cycle_test`, or `hud_preview` state machines.
+    /// Returns `true` when handled so `about_to_wait` returns immediately.
+    pub(crate) fn poll_cli_modes(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> bool {
+        if self.cli.bench_mode {
+            match self.bench.poll(
+                now,
+                self.next_frame,
+                self.cli.bench_spin60_sec,
+                self.cli.bench_spin30_sec,
+                self.cli.bench_idle_sec,
+            ) {
+                BenchAction::TickAndWait(frame_step) => {
+                    let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
+                    self.last_step = now;
+                    self.accum_time += dt;
+                    self.motor.step(dt);
+                    self.tonearm.step(dt);
+                    if self.cfg.finish == FinishKind::Liquid {
+                        self.gravity.step(dt, self.motor.visual_omega);
+                    }
+                    self.draw_now();
+                    self.next_frame += frame_step;
+                    if self.next_frame < now {
+                        self.next_frame = now + frame_step;
+                    }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
+                }
+                BenchAction::WaitUntil(deadline) => {
+                    if self.bench.stage == BenchStage::Spin30 && deadline == now {
+                        self.last_step = now;
+                        self.next_frame = now;
+                    }
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+                }
+                BenchAction::Exit => {
+                    let lazy_init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
+                    emit(&format!("HUD_LAZY_INIT={lazy_init}"));
+                    event_loop.exit();
+                }
+            }
+            return true;
+        }
+
+        if self.cli.hud_cycle_test {
+            let elapsed = now.duration_since(self.last_step);
+            if self.cycle_stage == 0 {
+                self.cycle_stage = 1;
+                let init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
+                emit(&format!("CYCLE_STAGE=pre_hover HUD_LAZY_INIT={init}"));
+            } else if self.cycle_stage == 1 && elapsed >= Duration::from_secs(2) {
+                self.cycle_stage = 2;
+                if let Some(ref mut h) = self.hud {
+                    let _ = h.show_preview_pinned(sample_preview_hud_data(false), false);
+                    emit(&format!("CYCLE_STAGE=shown HUD_LAZY_INIT={}", h.is_initialized()));
+                }
+            } else if self.cycle_stage == 2 && elapsed >= Duration::from_secs(4) {
+                self.cycle_stage = 3;
+                if let Some(ref mut h) = self.hud {
+                    h.hide_immediately();
+                    emit(&format!("CYCLE_STAGE=post_hide HUD_VISIBLE={}", h.is_visible()));
+                }
+            } else if self.cycle_stage == 3 && elapsed >= Duration::from_secs(12) {
+                emit("CYCLE_STAGE=done");
+                event_loop.exit();
+                return true;
+            }
+            let next_dl = match self.cycle_stage {
+                1 => self.last_step + Duration::from_secs(2),
+                2 => self.last_step + Duration::from_secs(4),
+                _ => self.last_step + Duration::from_secs(12),
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next_dl));
+            return true;
+        }
+
+        if self.cli.hud_preview.is_some() {
+            let deadline = self.last_step + Duration::from_secs(self.cli.hud_preview_sec);
+            if now >= deadline {
+                event_loop.exit();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
+            }
+            return true;
+        }
+
+        false
+    }
 }
