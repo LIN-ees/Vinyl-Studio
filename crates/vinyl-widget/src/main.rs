@@ -4,6 +4,9 @@ mod autostart;
 mod bench_runner;
 mod config;
 mod drag;
+mod hud;
+mod hud_render;
+mod media_source;
 mod palette;
 mod physics;
 mod renderer;
@@ -26,18 +29,22 @@ use config::{
     MIN_LOGICAL_SIZE,
 };
 use drag::{DragEnd, DragPoll, DragState};
+use hud::{build_hud_data, HudController};
+use hud_render::{sample_preview_hud_data, sample_preview_hud_data_opts, HudRenderData};
+use media_source::{handle_media_source_cmd, SessionSummary};
 use palette::VinylPalette;
 use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
 use renderer::VinylRenderer;
 use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use win32_shell::{
     acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
-    set_hit_test_state, set_menu_state, show_context_menu, MenuState, SingleInstanceGuard,
-    TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL, CMD_NEXT,
-    CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE,
-    CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
-    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
-    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_MENU_ACTION,
+    is_system_light_theme, set_hit_test_state, set_menu_state, show_context_menu, MenuState,
+    SingleInstanceGuard, TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID,
+    CMD_FINISH_PEARL, CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC,
+    CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200,
+    CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD,
+    WM_MENU_ACTION, WM_THEME_CHANGED,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
@@ -64,6 +71,7 @@ enum WidgetEvent {
     MenuCmd(usize),
     CaptureLost,
     ConfigReload,
+    ThemeChanged,
 }
 
 static MENU_PROXY: std::sync::OnceLock<EventLoopProxy<WidgetEvent>> = std::sync::OnceLock::new();
@@ -88,6 +96,10 @@ extern "system" fn menu_forward_subclass(
         if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ConfigReload); }
         return LRESULT(0);
     }
+    if msg == WM_THEME_CHANGED {
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ThemeChanged); }
+        return LRESULT(0);
+    }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
@@ -101,9 +113,12 @@ struct WidgetApp {
     window: Option<Arc<Window>>,
     hwnd: Option<HWND>,
     tray: Option<TrayIcon>,
+    hud: Option<HudController>,
     renderer: Option<VinylRenderer>,
     smtc: Option<SmtcHandle>,
     smtc_state: SmtcSnapshot,
+    sessions: Vec<SessionSummary>,
+    smtc_palette: Option<VinylPalette>,
     default_cover: (u32, Vec<u8>),
     default_palette: VinylPalette,
 
@@ -122,6 +137,7 @@ struct WidgetApp {
     last_click: Option<(Instant, (f64, f64))>,
 
     bench: BenchRunner,
+    cycle_stage: u8,
 }
 
 impl WidgetApp {
@@ -156,6 +172,11 @@ impl WidgetApp {
             always_on_top: self.cfg.always_on_top,
             click_through_locked: locked,
             autostart: !self.cli.bench_mode && autostart::is_enabled(),
+            show_hover_hud: self.cfg.show_hover_hud,
+            active_app_id: self.smtc_state.app_id.clone(),
+            pinned_source: self.cfg.pinned_source.clone(),
+            ignored_sources: self.cfg.ignored_sources.clone(),
+            sessions: self.sessions.clone(),
         });
         if let Some(ref tray) = self.tray {
             let prefix = if locked { "[Locked] " } else { "" };
@@ -209,6 +230,9 @@ impl WidgetApp {
         if let Some(ref mut r) = self.renderer {
             r.set_plinth(plinth);
         }
+        if let Some(ref mut h) = self.hud {
+            h.sync_plinth(plinth.has_plinth());
+        }
         self.draw_now();
         if !self.cli.bench_mode {
             self.cfg.save();
@@ -227,6 +251,7 @@ impl WidgetApp {
         if next.plinth != self.cfg.plinth {
             self.cfg.plinth = next.plinth;
             if let Some(ref mut r) = self.renderer { r.set_plinth(next.plinth); }
+            if let Some(ref mut h) = self.hud { h.sync_plinth(next.plinth.has_plinth()); }
         }
         if next.speed_preset != self.cfg.speed_preset {
             self.cfg.speed_preset = next.speed_preset;
@@ -244,6 +269,9 @@ impl WidgetApp {
         let clamped = next_logical.clamp(MIN_LOGICAL_SIZE, MAX_LOGICAL_SIZE);
         if clamped == self.cfg.size_logical {
             return;
+        }
+        if let Some(ref mut h) = self.hud {
+            h.hide_immediately();
         }
         self.cfg.size_logical = clamped;
         if let (Some(ref w), Some(hwnd)) = (&self.window, self.hwnd) {
@@ -320,10 +348,32 @@ impl WidgetApp {
         let Some(hwnd) = self.hwnd else { return };
         match self.drag.poll_move(hwnd) {
             // Hard Liquid gate: never wake gravity/fluid on Classic, Holo, or Pearl!
-            DragPoll::Moved(ax, ay) if self.cfg.finish == FinishKind::Liquid => self.gravity.inject_shake(ax, ay),
+            DragPoll::Moved(ax, ay) => {
+                if let Some(ref mut h) = self.hud { h.hide_immediately(); }
+                if self.cfg.finish == FinishKind::Liquid { self.gravity.inject_shake(ax, ay); }
+            }
             DragPoll::HardwareReleased | DragPoll::EscapePressed => { self.cancel_drag(true); }
             _ => {}
         }
+    }
+
+    fn build_hud_data(&self) -> HudRenderData {
+        let pal = self.smtc_palette.unwrap_or(self.default_palette);
+        build_hud_data(&self.smtc_state, self.local_playing, is_system_light_theme(), pal.swirl_accent)
+    }
+
+    fn apply_smtc_policy(&mut self) {
+        self.cfg.save();
+        if let Some(ref smtc) = self.smtc {
+            smtc.send(SmtcCommand::UpdatePolicy {
+                pinned_source: self.cfg.pinned_source.clone(),
+                ignored_sources: self.cfg.ignored_sources.clone(),
+            });
+        }
+        emit(&format!(
+            "SMTC_POLICY pinned={:?} ignored={:?}",
+            self.cfg.pinned_source, self.cfg.ignored_sources
+        ));
     }
 
     fn set_speed(&mut self, preset: SpeedPreset) {
@@ -361,6 +411,7 @@ impl WidgetApp {
                         WindowLevel::Normal
                     });
                 }
+                if let Some(ref mut h) = self.hud { h.sync_topmost(self.cfg.always_on_top); }
                 self.cfg.save();
             }
             CMD_TOGGLE_LOCK => {
@@ -368,6 +419,14 @@ impl WidgetApp {
                 if let Some(hwnd) = self.hwnd {
                     apply_click_through_style(hwnd, self.cfg.click_through_locked);
                 }
+                if self.cfg.click_through_locked {
+                    if let Some(ref mut h) = self.hud { h.hide_immediately(); }
+                }
+                self.cfg.save();
+            }
+            CMD_TOGGLE_HOVER_HUD => {
+                self.cfg.show_hover_hud = !self.cfg.show_hover_hud;
+                if let Some(ref mut h) = self.hud { h.set_enabled(self.cfg.show_hover_hud); }
                 self.cfg.save();
             }
             CMD_TOGGLE_AUTOSTART => {
@@ -376,7 +435,11 @@ impl WidgetApp {
             }
             CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
             CMD_QUIT => { if let Some(ref s) = self.smtc { s.send(SmtcCommand::Shutdown); } event_loop.exit(); }
-            _ => {}
+            other => {
+                if handle_media_source_cmd(other, &mut self.cfg, &self.smtc_state.app_id, &self.sessions) {
+                    self.apply_smtc_policy();
+                }
+            }
         }
         self.sync_shell_state();
     }
@@ -399,11 +462,14 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             return;
         }
         let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
+        let eff_logical = self.cli.logical_size_override.unwrap_or(self.cfg.size_logical);
         let phys_size = self.cli.bench_phys_size.unwrap_or_else(|| {
-            ((self.cfg.size_logical as f32) * (sys_dpi as f32 / 96.0)).round() as u32
+            ((eff_logical as f32) * (sys_dpi as f32 / 96.0)).round() as u32
         });
-        let (x, y) = if self.cli.bench_mode {
-            self.cli.bench_pos.unwrap_or((40, 40))
+        let (x, y) = if let Some(pos) = self.cli.bench_pos {
+            pos
+        } else if self.cli.bench_mode {
+            (40, 40)
         } else {
             resolve_window_pos(&self.cfg, phys_size as i32, phys_size as i32)
         };
@@ -475,11 +541,13 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             renderer.surface_format, renderer.alpha_mode, renderer.adapter_name
         ));
 
-        let tray = if !self.cli.bench_mode { Some(TrayIcon::new(hwnd, "Vinyl Studio")) } else { None };
+        let no_bg = self.cli.bench_mode || self.cli.hud_preview.is_some() || self.cli.hud_cycle_test;
+        let tray = if !no_bg { Some(TrayIcon::new(hwnd, "Vinyl Studio")) } else { None };
         let _ = MENU_PROXY.set(self.proxy.clone());
-        let smtc = if !self.cli.bench_mode {
+        let smtc = if !no_bg {
             let p = self.proxy.clone();
             Some(spawn_smtc_thread(
+                self.cfg.pinned_source.clone(),
                 self.cfg.ignored_sources.clone(),
                 self.cli.dump_smtc_cover.clone(),
                 move |ev| {
@@ -490,9 +558,31 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             None
         };
 
+        let mut hud_ctrl = HudController::new(
+            hwnd,
+            self.cfg.always_on_top,
+            is_system_light_theme(),
+            self.cfg.show_hover_hud,
+            self.cfg.plinth.has_plinth(),
+        );
+        if let Some(ref mode) = self.cli.hud_preview {
+            let light = mode.eq_ignore_ascii_case("light");
+            let data = sample_preview_hud_data_opts(light, self.cli.hud_no_progress);
+            if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
+                emit(&format!(
+                    "HUD_STATE lazy_init={} visible={} flipped_above={} pill_rect={},{},{},{}",
+                    hud_ctrl.is_initialized(),
+                    hud_ctrl.is_visible(),
+                    pl.flipped_above,
+                    pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom
+                ));
+            }
+        }
+
         self.window = Some(window);
         self.hwnd = Some(hwnd);
         self.tray = tray;
+        self.hud = Some(hud_ctrl);
         self.renderer = Some(renderer);
         self.smtc = smtc;
         self.last_step = Instant::now();
@@ -537,22 +627,37 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.next_frame = self.last_step;
                 self.sync_shell_state();
                 self.draw_now();
+                let hud_data = self.build_hud_data();
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
+                self.smtc_palette = Some(palette);
                 if let Some(ref mut r) = self.renderer {
                     r.set_cover_and_palette(size, &rgba, palette);
                 }
                 self.draw_now();
+                let hud_data = self.build_hud_data();
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
+                self.smtc_palette = None;
                 if let Some(ref mut r) = self.renderer {
                     r.set_cover_and_palette(self.default_cover.0, &self.default_cover.1, self.default_palette);
                 }
                 self.draw_now();
+                let hud_data = self.build_hud_data();
+                if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data); }
+            }
+            WidgetEvent::Smtc(SmtcEvent::SessionsList(list)) => {
+                self.sessions = list;
+                self.sync_shell_state();
             }
             WidgetEvent::MenuCmd(cmd) => self.handle_menu_cmd(cmd, event_loop),
             WidgetEvent::CaptureLost => { self.cancel_drag(false); }
             WidgetEvent::ConfigReload => { self.apply_synced_config(); }
+            WidgetEvent::ThemeChanged => {
+                if let Some(ref mut h) = self.hud { h.sync_theme(is_system_light_theme()); }
+            }
         }
     }
 
@@ -580,6 +685,10 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x, position.y);
                 self.poll_drag();
+                if !self.cli.bench_mode && self.cli.hud_preview.is_none() && !self.cfg.click_through_locked && !self.drag.is_tracking() {
+                    let hud_data = self.build_hud_data();
+                    if let Some(ref mut h) = self.hud { h.on_widget_hover(hud_data); }
+                }
             }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
@@ -607,6 +716,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     }
                 }
                 (MouseButton::Right, ElementState::Released) => {
+                    if let Some(ref mut h) = self.hud { h.hide_immediately(); }
                     if let Some(hwnd) = self.hwnd {
                         show_context_menu(hwnd);
                     }
@@ -670,7 +780,53 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     }
                     event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
                 }
-                BenchAction::Exit => event_loop.exit(),
+                BenchAction::Exit => {
+                    let lazy_init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
+                    emit(&format!("HUD_LAZY_INIT={lazy_init}"));
+                    event_loop.exit();
+                }
+            }
+            return;
+        }
+
+        if self.cli.hud_cycle_test {
+            let elapsed = now.duration_since(self.last_step);
+            if self.cycle_stage == 0 {
+                self.cycle_stage = 1;
+                let init = self.hud.as_ref().is_some_and(|h| h.is_initialized());
+                emit(&format!("CYCLE_STAGE=pre_hover HUD_LAZY_INIT={init}"));
+            } else if self.cycle_stage == 1 && elapsed >= Duration::from_secs(2) {
+                self.cycle_stage = 2;
+                if let Some(ref mut h) = self.hud {
+                    let _ = h.show_preview_pinned(sample_preview_hud_data(false), false);
+                    emit(&format!("CYCLE_STAGE=shown HUD_LAZY_INIT={}", h.is_initialized()));
+                }
+            } else if self.cycle_stage == 2 && elapsed >= Duration::from_secs(4) {
+                self.cycle_stage = 3;
+                if let Some(ref mut h) = self.hud {
+                    h.hide_immediately();
+                    emit(&format!("CYCLE_STAGE=post_hide HUD_VISIBLE={}", h.is_visible()));
+                }
+            } else if self.cycle_stage == 3 && elapsed >= Duration::from_secs(12) {
+                emit("CYCLE_STAGE=done");
+                event_loop.exit();
+                return;
+            }
+            let next_dl = match self.cycle_stage {
+                1 => self.last_step + Duration::from_secs(2),
+                2 => self.last_step + Duration::from_secs(4),
+                _ => self.last_step + Duration::from_secs(12),
+            };
+            event_loop.set_control_flow(ControlFlow::WaitUntil(next_dl));
+            return;
+        }
+
+        if self.cli.hud_preview.is_some() {
+            let deadline = self.last_step + Duration::from_secs(self.cli.hud_preview_sec);
+            if now >= deadline {
+                event_loop.exit();
+            } else {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(deadline));
             }
             return;
         }
@@ -771,9 +927,12 @@ fn main() {
         window: None,
         hwnd: None,
         tray: None,
+        hud: None,
         renderer: None,
         smtc: None,
         smtc_state: SmtcSnapshot::default(),
+        sessions: Vec::new(),
+        smtc_palette: None,
         default_cover,
         default_palette,
         motor,
@@ -789,6 +948,7 @@ fn main() {
         drag: DragState::default(),
         last_click: None,
         bench: BenchRunner::new(now),
+        cycle_stage: 0,
     };
     event_loop.run_app(&mut app).expect("run_app");
 }

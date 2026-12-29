@@ -21,6 +21,7 @@ use windows::Media::Control::{
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+use crate::media_source::{friendly_source_name, pick_best_session_index, SessionSummary};
 use crate::palette::{extract_vinyl_palette, VinylPalette};
 use crate::physics::compute_smtc_progress;
 
@@ -67,6 +68,7 @@ pub enum SmtcEvent {
         palette: VinylPalette,
     },
     CoverFallbackDefault,
+    SessionsList(Vec<SessionSummary>),
 }
 
 #[derive(Debug)]
@@ -74,6 +76,10 @@ pub enum SmtcCommand {
     TogglePlayPause,
     Next,
     Previous,
+    UpdatePolicy {
+        pinned_source: Option<String>,
+        ignored_sources: Vec<String>,
+    },
     #[allow(dead_code)]
     Shutdown,
 }
@@ -149,44 +155,52 @@ fn winrt_age_sec(universal_time_100ns: i64) -> f64 {
     (now_100ns - (universal_time_100ns - EPOCH_DIFF_100NS)) as f64 / 10_000_000.0
 }
 
-fn is_ignored(app_id: &str, ignored: &[String]) -> bool {
-    let lower = app_id.to_ascii_lowercase();
-    ignored
-        .iter()
-        .any(|pat| !pat.is_empty() && lower.contains(&pat.to_ascii_lowercase()))
+fn list_sessions(mgr: &SessionManager) -> Vec<(Session, SessionSummary)> {
+    let Ok(sessions) = mgr.GetSessions() else {
+        return Vec::new();
+    };
+    let count = sessions.Size().unwrap_or(0);
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let Ok(s) = sessions.GetAt(i) else { continue };
+        let app_id = s
+            .SourceAppUserModelId()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let is_playing = s
+            .GetPlaybackInfo()
+            .ok()
+            .and_then(|info| info.PlaybackStatus().ok())
+            == Some(PlaybackStatus::Playing);
+        let summary = SessionSummary {
+            friendly_name: friendly_source_name(&app_id),
+            app_id,
+            is_playing,
+            title: String::new(),
+        };
+        out.push((s, summary));
+    }
+    out
 }
 
-fn pick_session(mgr: &SessionManager, ignored: &[String]) -> Option<Session> {
-    if let Ok(cur) = mgr.GetCurrentSession() {
-        let id = cur.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default();
-        if !is_ignored(&id, ignored) {
-            return Some(cur);
-        }
-    }
-    let sessions = mgr.GetSessions().ok()?;
-    let count = sessions.Size().unwrap_or(0);
-    for i in 0..count {
-        if let Ok(s) = sessions.GetAt(i) {
-            let id = s.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default();
-            if is_ignored(&id, ignored) {
-                continue;
-            }
-            if let Ok(info) = s.GetPlaybackInfo() {
-                if info.PlaybackStatus().ok() == Some(PlaybackStatus::Playing) {
-                    return Some(s);
-                }
-            }
-        }
-    }
-    for i in 0..count {
-        if let Ok(s) = sessions.GetAt(i) {
-            let id = s.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default();
-            if !is_ignored(&id, ignored) {
-                return Some(s);
-            }
-        }
-    }
-    None
+fn pick_session(
+    mgr: &SessionManager,
+    pinned_source: Option<&str>,
+    ignored: &[String],
+) -> (Option<Session>, Vec<SessionSummary>) {
+    let entries = list_sessions(mgr);
+    let summaries: Vec<SessionSummary> = entries.iter().map(|(_, s)| s.clone()).collect();
+    let cur_id = mgr
+        .GetCurrentSession()
+        .ok()
+        .and_then(|s| s.SourceAppUserModelId().ok())
+        .map(|v| v.to_string());
+    let cur_idx = cur_id
+        .as_deref()
+        .and_then(|cid| summaries.iter().position(|s| s.app_id == cid));
+    let picked = pick_best_session_index(&summaries, cur_idx, pinned_source, ignored)
+        .map(|i| entries[i].0.clone());
+    (picked, summaries)
 }
 
 struct SessionSub {
@@ -206,7 +220,8 @@ impl SessionSub {
 }
 
 pub fn spawn_smtc_thread<F>(
-    ignored_sources: Vec<String>,
+    mut pinned_source: Option<String>,
+    mut ignored_sources: Vec<String>,
     dump_cover_path: Option<PathBuf>,
     on_event: F,
 ) -> SmtcHandle
@@ -252,8 +267,11 @@ where
 
             let attach = |mgr: &SessionManager,
                           sub: &mut Option<SessionSub>,
-                          tx_ev: &Sender<WorkerMsg>| {
-                let next = pick_session(mgr, &ignored_sources);
+                          tx_ev: &Sender<WorkerMsg>,
+                          pinned: Option<&str>,
+                          ignored: &[String]| {
+                let (next, summaries) = pick_session(mgr, pinned, ignored);
+                on_event(SmtcEvent::SessionsList(summaries));
                 let next_id = next
                     .as_ref()
                     .and_then(|s| s.SourceAppUserModelId().ok())
@@ -437,7 +455,7 @@ where
                 on_event(SmtcEvent::State(snap));
             };
 
-            attach(&mgr, &mut sub, &tx_mgr);
+            attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
             refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
 
             loop {
@@ -447,10 +465,20 @@ where
                 };
                 match rx.recv_timeout(wait) {
                     Ok(WorkerMsg::RescanManager) => {
-                        attach(&mgr, &mut sub, &tx_mgr);
+                        attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
                         refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
                     }
                     Ok(WorkerMsg::RefreshSession) => {
+                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
+                    }
+                    Ok(WorkerMsg::Cmd(SmtcCommand::UpdatePolicy {
+                        pinned_source: next_pin,
+                        ignored_sources: next_ign,
+                    })) => {
+                        pinned_source = next_pin;
+                        ignored_sources = next_ign;
+                        last_cover_hash = None;
+                        attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
                         refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
                     }
                     Ok(WorkerMsg::Cmd(SmtcCommand::Shutdown)) => break,
@@ -470,7 +498,7 @@ where
                                     "prev",
                                     active.session.TrySkipPreviousAsync().and_then(|op| op.join()),
                                 ),
-                                SmtcCommand::Shutdown => unreachable!(),
+                                SmtcCommand::UpdatePolicy { .. } | SmtcCommand::Shutdown => unreachable!(),
                             };
                             let ms = tc.elapsed().as_secs_f64() * 1000.0;
                             match res {

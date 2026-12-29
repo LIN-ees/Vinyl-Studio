@@ -4,6 +4,21 @@ use std::time::{Duration, Instant};
 
 use crate::autostart;
 use crate::config::{resolve_config_path_with, FinishKind, PlinthKind, SpeedPreset, WidgetConfig};
+use crate::hud::{build_hud_data, compute_hud_placement, is_cursor_in_hover_zone, visual_bounds_rect};
+use crate::hud_render::{
+    hit_test_hud_button, hud_vertical_layout, HudButton, HudRenderData, HudRenderer, HUD_PILL_H,
+    HUD_PILL_W, HUD_SHADOW_PAD,
+};
+use crate::media_source::{
+    are_all_browsers_blocked, friendly_source_name, handle_media_source_cmd,
+    pick_best_session_index, pin_source, toggle_block_browsers, toggle_ignore_source,
+    SessionSummary,
+};
+use crate::win32_shell::{
+    CMD_SRC_AUTO, CMD_SRC_BLOCK_BROWSERS, CMD_SRC_CLEAR_BLOCKED, CMD_SRC_IGNORE_CURRENT,
+    CMD_SRC_PIN_BASE, CMD_SRC_UNBLOCK_BASE,
+};
+use windows::Win32::Foundation::RECT;
 use crate::drag::DragState;
 use crate::palette::{extract_vinyl_palette, oklab_to_rgb, rgb_to_oklab};
 use crate::physics::{
@@ -11,7 +26,7 @@ use crate::physics::{
     stylus_pos_for_angle, VirtualGravity, GROOVE_INNER, GROOVE_OUTER, SMTC_NO_DURATION_PROGRESS,
 };
 use crate::renderer::generate_rgba_mip_chain;
-use crate::smtc::{crop_cover_square_rgba, fnv1a_64};
+use crate::smtc::{crop_cover_square_rgba, fnv1a_64, SmtcSnapshot};
 use crate::win32_shell::truncate_utf16_safe;
 
 #[test]
@@ -305,6 +320,8 @@ fn config_atomic_save_and_load_roundtrip() {
         always_on_top: false,
         click_through_locked: false,
         adaptive_30fps: true,
+        show_hover_hud: false,
+        pinned_source: Some("cloudmusic.exe".to_string()),
         ignored_sources: vec!["msedge.exe".to_string()],
         extra: serde_json::Map::new(),
     };
@@ -398,4 +415,322 @@ fn config_portable_flag_resolves_local_data_dir() {
         env_ov
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hud_placement_centers_below_widget_in_normal_space() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 800, top: 200, right: 1060, bottom: 460 };
+    let vis = visual_bounds_rect(widget, false);
+    let pl = compute_hud_placement(widget, work, 96, false);
+    assert!(!pl.flipped_above);
+    assert_eq!(pl.pill_left, 800);
+    assert_eq!(pl.pill_right, 1060);
+    assert_eq!(pl.pill_top, vis.bottom + 13);
+    assert!(pl.pill_top < widget.bottom + 13, "must anchor to visual platter edge, not HWND");
+}
+
+#[test]
+fn hud_placement_anchors_to_plinth_visual_edge_tighter_than_hwnd() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 800, top: 200, right: 1060, bottom: 460 };
+    let vis_naked = visual_bounds_rect(widget, false);
+    let vis_plinth = visual_bounds_rect(widget, true);
+    let pl_naked = compute_hud_placement(widget, work, 96, false);
+    let pl_plinth = compute_hud_placement(widget, work, 96, true);
+    assert_eq!(pl_naked.pill_top - vis_naked.bottom, 13);
+    assert_eq!(pl_plinth.pill_top - vis_plinth.bottom, 11);
+    assert!(pl_plinth.pill_top > pl_naked.pill_top, "plinth extends farther than naked disc");
+    // Flipped 160px naked disc: counterweight top is near ARM_PIVOT.y + ARM_REAR = 0.585 + 0.165 = 0.750 NDC (< 0.794).
+    let s_widget = RECT { left: 1728, top: 840, right: 1888, bottom: 1000 };
+    let vis_s = visual_bounds_rect(s_widget, false);
+    let pl_s = compute_hud_placement(s_widget, work, 96, false);
+    assert!(pl_s.flipped_above);
+    assert_eq!(vis_s.top - pl_s.pill_bottom, 13);
+    assert_eq!(pl_s.pill_right, 1920 - 12, "clamp uses 260x58 pill body, not 22 DIP shadow pad");
+}
+
+#[test]
+fn hud_placement_clamps_horizontally_for_160px_bottom_right_and_flips_above() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    // 160px widget docked 32px from bottom-right
+    let widget = RECT { left: 1728, top: 840, right: 1888, bottom: 1000 };
+    let vis = visual_bounds_rect(widget, false);
+    let pl = compute_hud_placement(widget, work, 96, false);
+    assert!(pl.flipped_above, "expected flip above taskbar");
+    assert_eq!(pl.pill_right, 1920 - 12, "pill must clamp cleanly inside work.right");
+    assert_eq!(pl.pill_left, 1920 - 12 - HUD_PILL_W as i32);
+    assert_eq!(pl.pill_bottom, vis.top - 13);
+}
+
+#[test]
+fn hud_placement_clamps_left_edge_for_small_widget() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 10, top: 100, right: 170, bottom: 260 };
+    let pl = compute_hud_placement(widget, work, 96, false);
+    assert!(!pl.flipped_above);
+    assert_eq!(pl.pill_left, 12);
+    assert_eq!(pl.pill_right, 12 + HUD_PILL_W as i32);
+}
+
+#[test]
+fn hud_hover_zone_includes_widget_pill_and_12px_bridge() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 800, top: 200, right: 1060, bottom: 460 };
+    let vis = visual_bounds_rect(widget, false);
+    let pl = compute_hud_placement(widget, work, 96, false);
+    assert!(is_cursor_in_hover_zone((930, 330), widget, &pl, 96, false)); // inside widget
+    assert!(is_cursor_in_hover_zone((930, vis.bottom + 6), widget, &pl, 96, false)); // inside gap bridge
+    assert!(is_cursor_in_hover_zone((930, pl.pill_top + 20), widget, &pl, 96, false)); // inside pill
+    assert!(!is_cursor_in_hover_zone((500, 330), widget, &pl, 96, false)); // far outside
+}
+
+#[test]
+fn hud_hover_zone_160px_flipped_diagonal_bridge_stays_alive() {
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 1728, top: 840, right: 1888, bottom: 1000 };
+    let vis = visual_bounds_rect(widget, false);
+    let pl = compute_hud_placement(widget, work, 96, false);
+    assert!(pl.flipped_above && pl.pill_bottom > widget.top, "reproduces inverted HWND bridge edge case");
+    // Point diagonally between disc top-left and left-overhanging half of 260px pill
+    let diag_x = (pl.pill_left + vis.left) / 2;
+    let diag_y = (pl.pill_bottom + vis.top) / 2;
+    assert!(is_cursor_in_hover_zone((diag_x, diag_y), widget, &pl, 96, false));
+}
+
+#[test]
+fn hud_vertical_layout_and_hit_test_center_when_no_progress() {
+    let with_p = hud_vertical_layout(true);
+    let no_p = hud_vertical_layout(false);
+    assert_eq!(with_p.btn_cy, HUD_SHADOW_PAD + 28.0);
+    assert_eq!(no_p.btn_cy, HUD_SHADOW_PAD + 29.0);
+    assert_eq!(no_p.title_top, HUD_SHADOW_PAD + 12.0);
+    assert_eq!(HUD_PILL_H, 58.0);
+    let d = HudRenderData { progress: None, can_toggle: true, ..Default::default() };
+    assert_eq!(
+        hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 47.0, HUD_SHADOW_PAD + 29.0, &d),
+        Some(HudButton::PlayPause)
+    );
+}
+
+#[test]
+fn hud_button_hit_test_respects_disabled_flags() {
+    let mut d = HudRenderData {
+        can_prev: false,
+        can_toggle: true,
+        can_next: false,
+        progress: Some(0.42),
+        ..Default::default()
+    };
+    let cy = hud_vertical_layout(d.progress.is_some()).btn_cy;
+    assert_eq!(hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 76.0, cy, &d), None);
+    assert_eq!(hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 47.0, cy, &d), Some(HudButton::PlayPause));
+    assert_eq!(hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 18.0, cy, &d), None);
+    d.can_prev = true;
+    d.can_next = true;
+    assert_eq!(hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 76.0, cy, &d), Some(HudButton::Prev));
+    assert_eq!(hit_test_hud_button(HUD_SHADOW_PAD + HUD_PILL_W - 18.0, cy, &d), Some(HudButton::Next));
+}
+
+#[test]
+fn hud_button_hit_test_is_seamless_and_blank_artist_has_no_orphan_dot() {
+    let d = HudRenderData {
+        can_prev: true,
+        can_toggle: true,
+        can_next: true,
+        progress: None,
+        ..Default::default()
+    };
+    let right = HUD_SHADOW_PAD + HUD_PILL_W;
+    let cy = hud_vertical_layout(false).btn_cy;
+    for y in [cy, cy + 15.0] {
+        assert_eq!(hit_test_hud_button(right - 61.6, y, &d), Some(HudButton::Prev));
+        assert_eq!(hit_test_hud_button(right - 61.5, y, &d), Some(HudButton::PlayPause));
+        assert_eq!(hit_test_hud_button(right - 32.6, y, &d), Some(HudButton::PlayPause));
+        assert_eq!(hit_test_hud_button(right - 32.5, y, &d), Some(HudButton::Next));
+    }
+    assert_eq!(hit_test_hud_button(right - 92.0, cy, &d), None);
+    assert_eq!(hit_test_hud_button(right - 2.0, cy, &d), None);
+    assert_eq!(hit_test_hud_button(right - 47.0, cy + 20.0, &d), None);
+
+    let snap = SmtcSnapshot {
+        has_session: true,
+        app_id: "MSEdge".to_string(),
+        artist: "   ".to_string(),
+        title: "Demo".to_string(),
+        is_playing: false,
+        ..Default::default()
+    };
+    let hud = build_hud_data(&snap, true, false, [0.89, 0.60, 0.27]);
+    assert_eq!(hud.subtitle, "Edge");
+    assert!(!hud.is_playing);
+}
+
+#[test]
+fn friendly_source_name_handles_netease_spotify_qq_and_firefox_hash() {
+    assert_eq!(friendly_source_name("cloudmusic.exe"), "NetEase Music");
+    assert_eq!(friendly_source_name("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), "Spotify");
+    assert_eq!(friendly_source_name("Spotify.exe"), "Spotify");
+    assert_eq!(friendly_source_name("308046B0AF4A39CB"), "Firefox");
+    assert_eq!(friendly_source_name("QQMusic.exe"), "QQ Music");
+    assert_eq!(friendly_source_name("MSEdge"), "Edge");
+    assert_eq!(friendly_source_name("chrome.exe"), "Chrome");
+}
+
+#[test]
+fn pick_session_auto_prefers_playing_non_ignored() {
+    let sessions = vec![
+        SessionSummary { app_id: "MSEdge".into(), friendly_name: "Edge".into(), is_playing: true, title: "Video".into() },
+        SessionSummary { app_id: "cloudmusic.exe".into(), friendly_name: "NetEase Music".into(), is_playing: false, title: "Song A".into() },
+        SessionSummary { app_id: "Spotify.exe".into(), friendly_name: "Spotify".into(), is_playing: true, title: "Song B".into() },
+    ];
+    let ignored = vec!["msedge".to_string()];
+    assert_eq!(pick_best_session_index(&sessions, Some(1), None, &ignored), Some(2));
+}
+
+#[test]
+fn pick_session_pinned_stays_offline_when_absent_never_hijacked() {
+    let sessions = vec![
+        SessionSummary { app_id: "MSEdge".into(), friendly_name: "Edge".into(), is_playing: true, title: "Video".into() },
+    ];
+    assert_eq!(pick_best_session_index(&sessions, Some(0), Some("cloudmusic.exe"), &[]), None);
+}
+
+#[test]
+fn block_browsers_batch_toggle_unpins_blocked_browser_and_allows_single_unblock() {
+    let mut ignored = Vec::new();
+    let mut pinned = Some("MSEdge".to_string());
+    assert!(toggle_block_browsers(&mut ignored, &mut pinned));
+    assert!(are_all_browsers_blocked(&ignored));
+    assert_eq!(pinned, None, "blocking pinned browser must auto-unpin to Auto");
+    // Unblock only Edge while keeping the rest blocked
+    assert!(!toggle_ignore_source(&mut ignored, &mut pinned, "msedge"));
+    assert!(!are_all_browsers_blocked(&ignored));
+    assert!(ignored.iter().any(|s| s.eq_ignore_ascii_case("chrome")));
+}
+
+#[test]
+fn ignore_current_source_clears_matching_pin_and_pin_unblocks_ignored() {
+    let mut ignored = Vec::new();
+    let mut pinned = Some("cloudmusic.exe".to_string());
+    assert!(toggle_ignore_source(&mut ignored, &mut pinned, "cloudmusic.exe"));
+    assert_eq!(pinned, None);
+    pin_source(&mut ignored, &mut pinned, "cloudmusic.exe");
+    assert_eq!(pinned.as_deref(), Some("cloudmusic.exe"));
+    assert!(ignored.is_empty());
+}
+
+#[test]
+fn config_v010_json_upgrades_cleanly_with_v020_defaults() {
+    let p = temp_widget_cfg_path("v010_upgrade");
+    std::fs::write(&p, r#"{"x":10,"y":20,"size_logical":260,"finish":"holo","plinth":"none","speed_preset":"ambient","always_on_top":true,"click_through_locked":false,"adaptive_30fps":true,"ignored_sources":[]}"#).unwrap();
+    let cfg = WidgetConfig::load_from(&p);
+    assert!(cfg.show_hover_hud);
+    assert_eq!(cfg.pinned_source, None);
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn hud_render_software_d2d_produces_valid_premultiplied_pbgra_dark_and_light() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    for light in [false, true] {
+        let data = HudRenderData {
+            title: "夜曲 ☾".to_string(),
+            subtitle: "周杰伦 · NetEase Music".to_string(),
+            has_session: true,
+            is_playing: true,
+            can_toggle: true,
+            can_prev: true,
+            can_next: true,
+            progress: Some(0.42),
+            end_sec: 226.0,
+            light_theme: light,
+            accent_rgb: [0.89, 0.60, 0.27],
+            hover_btn: Some(HudButton::PlayPause),
+        };
+        let t0 = Instant::now();
+        let (w, h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(ms < 80.0, "software D2D render too slow: {ms:.2} ms");
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        // 4 outer corners must be fully transparent (shadow padding prevents clipping!)
+        for &(cx, cy) in &[(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+            assert_eq!(px[((cy * w + cx) * 4 + 3) as usize], 0, "corner ({cx},{cy}) not transparent");
+        }
+        // Pill interior must be high-opacity matte
+        let mid_a = px[(((h / 2) * w + (w / 2)) * 4 + 3) as usize];
+        assert!(mid_a >= 220, "expected matte pill alpha >= 220, got {mid_a}");
+        let _ = HUD_PILL_H;
+    }
+}
+
+#[test]
+fn hud_sdf_shadow_has_zero_border_alpha_and_smooth_monotonic_falloff() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    let scale = 120.0f32 / 96.0;
+    let pill_bottom = ((HUD_SHADOW_PAD + HUD_PILL_H) * scale).round() as u32 + 1;
+    for light in [false, true] {
+        let data = HudRenderData { light_theme: light, ..Default::default() };
+        let (w, h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
+        // Strictly zero alpha along all 4 outer 1px borders (no shadow clipping).
+        for x in 0..w {
+            assert_eq!(px[(x * 4 + 3) as usize], 0, "top edge alpha != 0 at x={x}");
+            assert_eq!(px[(((h - 1) * w + x) * 4 + 3) as usize], 0, "bottom edge alpha != 0 at x={x}");
+        }
+        for y in 0..h {
+            assert_eq!(px[((y * w) * 4 + 3) as usize], 0, "left edge alpha != 0 at y={y}");
+            assert_eq!(px[((y * w + (w - 1)) * 4 + 3) as usize], 0, "right edge alpha != 0 at y={y}");
+        }
+        // Smooth monotonic falloff below pill bottom center (zero concentric step spikes).
+        let cx = w / 2;
+        let mut prev = 255u8;
+        for y in pill_bottom..h {
+            let a = px[((y * w + cx) * 4 + 3) as usize];
+            assert!(a <= prev.saturating_add(1), "shadow spike at y={y} (light={light}): {prev} -> {a}");
+            prev = a;
+        }
+    }
+}
+
+#[test]
+fn hud_light_shadow_is_warm_tinted_directional_1030_and_valid_premultiplied() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    let data = HudRenderData { light_theme: true, ..Default::default() };
+    let (w, _h, px) = renderer.render_pbgra(96, &data).expect("render_pbgra");
+    let cx = w / 2;
+    let top_1dip = (HUD_SHADOW_PAD - 1.5).round() as u32;
+    let bot_1dip = (HUD_SHADOW_PAD + HUD_PILL_H + 1.0).round() as u32;
+    let top_a = px[((top_1dip * w + cx) * 4 + 3) as usize];
+    let bot_idx = ((bot_1dip * w + cx) * 4) as usize;
+    let (bb, bg, br, ba) = (px[bot_idx], px[bot_idx + 1], px[bot_idx + 2], px[bot_idx + 3]);
+    assert!(top_a <= 4, "light top edge halo too strong: {top_a}/255");
+    assert!(ba >= 15 && ba <= 40, "light bottom shadow alpha out of expected range: {ba}/255");
+    assert!(br >= bg && bg >= bb, "expected warm brown-gray tint (r>=g>=b), got rgb=({br},{bg},{bb})");
+    assert!(br <= ba && bg <= ba && bb <= ba, "invalid premultiplied BGRA: rgb=({br},{bg},{bb}) a={ba}");
+}
+
+#[test]
+fn media_source_menu_cmd_dispatch_updates_policy_cleanly() {
+    let mut cfg = WidgetConfig::default();
+    let sessions = vec![
+        SessionSummary { app_id: "cloudmusic.exe".into(), friendly_name: "NetEase Music".into(), is_playing: true, title: "Song".into() },
+        SessionSummary { app_id: "MSEdge".into(), friendly_name: "Edge".into(), is_playing: false, title: "Tab".into() },
+    ];
+    assert!(handle_media_source_cmd(CMD_SRC_BLOCK_BROWSERS, &mut cfg, "MSEdge", &sessions));
+    assert!(are_all_browsers_blocked(&cfg.ignored_sources));
+    assert!(handle_media_source_cmd(CMD_SRC_PIN_BASE, &mut cfg, "MSEdge", &sessions));
+    assert_eq!(cfg.pinned_source.as_deref(), Some("cloudmusic.exe"));
+    assert!(handle_media_source_cmd(CMD_SRC_IGNORE_CURRENT, &mut cfg, "cloudmusic.exe", &sessions));
+    assert_eq!(cfg.pinned_source, None);
+    assert!(handle_media_source_cmd(CMD_SRC_UNBLOCK_BASE, &mut cfg, "", &sessions));
+    assert!(handle_media_source_cmd(CMD_SRC_CLEAR_BLOCKED, &mut cfg, "", &sessions));
+    assert!(cfg.ignored_sources.is_empty());
+    assert!(handle_media_source_cmd(CMD_SRC_AUTO, &mut cfg, "", &sessions));
+    assert_eq!(cfg.pinned_source, None);
 }

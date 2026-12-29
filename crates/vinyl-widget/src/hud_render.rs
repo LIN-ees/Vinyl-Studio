@@ -1,0 +1,612 @@
+//! Pure-software Direct2D + Grayscale DirectWrite + WIC renderer for the companion hover HUD pill.
+//! - Forces `D2D1_RENDER_TARGET_TYPE_SOFTWARE` (zero D3D11/DXGI hardware device, zero dGPU wake).
+//! - Forces `D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE` so ClearType never punches holes in layered Alpha.
+//! - Reserves 22 logical px shadow padding on all 4 sides so 10:30 soft drop shadow never clips.
+
+use windows::core::w;
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject, IDWriteTextFormat,
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows_numerics::Vector2;
+
+pub const HUD_PILL_W: f32 = 260.0;
+pub const HUD_PILL_H: f32 = 58.0;
+pub const HUD_SHADOW_PAD: f32 = 22.0;
+pub const HUD_TOTAL_W: f32 = HUD_PILL_W + HUD_SHADOW_PAD * 2.0; // 304.0
+pub const HUD_TOTAL_H: f32 = HUD_PILL_H + HUD_SHADOW_PAD * 2.0; // 102.0
+pub const LIGHT_AMBER_RGB: [f32; 3] = [0.776, 0.455, 0.133]; // #c67422
+
+const BTN_PREV_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 76.0;
+const BTN_PLAY_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 47.0;
+const BTN_NEXT_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 18.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HudVerticalLayout {
+    pub title_top: f32,
+    pub title_bottom: f32,
+    pub sub_top: f32,
+    pub sub_bottom: f32,
+    pub dot_cy: f32,
+    pub btn_cy: f32,
+}
+
+pub fn hud_vertical_layout(has_progress: bool) -> HudVerticalLayout {
+    let pt = HUD_SHADOW_PAD;
+    if has_progress {
+        HudVerticalLayout {
+            title_top: pt + 10.0,
+            title_bottom: pt + 29.0,
+            sub_top: pt + 29.0,
+            sub_bottom: pt + 46.0,
+            dot_cy: pt + 37.5,
+            btn_cy: pt + 28.0,
+        }
+    } else {
+        // Exact geometric midpoint for buttons (pt + 29.0, +1.0 from 28.0);
+        // +2.0 optical recenter for 2-line text block when 2px bottom bar is absent.
+        HudVerticalLayout {
+            title_top: pt + 12.0,
+            title_bottom: pt + 31.0,
+            sub_top: pt + 31.0,
+            sub_bottom: pt + 48.0,
+            dot_cy: pt + 39.5,
+            btn_cy: pt + 29.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HudButton {
+    Prev,
+    PlayPause,
+    Next,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HudRenderData {
+    pub title: String,
+    pub subtitle: String,
+    pub has_session: bool,
+    pub is_playing: bool,
+    pub can_toggle: bool,
+    pub can_prev: bool,
+    pub can_next: bool,
+    /// `Some(0.0..=1.0)` only when `has_session && end_sec > 0.0`.
+    pub progress: Option<f32>,
+    pub end_sec: f64,
+    pub light_theme: bool,
+    pub accent_rgb: [f32; 3],
+    pub hover_btn: Option<HudButton>,
+}
+
+impl Default for HudRenderData {
+    fn default() -> Self {
+        Self {
+            title: "Vinyl Studio".to_string(),
+            subtitle: "Ready · No active player".to_string(),
+            has_session: false,
+            is_playing: false,
+            can_toggle: true,
+            can_prev: false,
+            can_next: false,
+            progress: None,
+            end_sec: 0.0,
+            light_theme: false,
+            accent_rgb: [0.89, 0.60, 0.27],
+            hover_btn: None,
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn sample_preview_hud_data(light_theme: bool) -> HudRenderData {
+    sample_preview_hud_data_opts(light_theme, false)
+}
+
+pub fn sample_preview_hud_data_opts(light_theme: bool, no_progress: bool) -> HudRenderData {
+    HudRenderData {
+        title: "夜曲 ☾".to_string(),
+        subtitle: "周杰伦 · NetEase Music".to_string(),
+        has_session: true,
+        is_playing: true,
+        can_toggle: true,
+        can_prev: true,
+        can_next: true,
+        progress: (!no_progress).then_some(0.42),
+        end_sec: if no_progress { 0.0 } else { 226.0 },
+        light_theme,
+        accent_rgb: [0.89, 0.60, 0.27],
+        hover_btn: None,
+    }
+}
+
+/// Composites an analytical 10:30 Gaussian CDF (`1 - Phi(d / sigma)`) rounded-box SDF drop shadow
+/// *under* the premultiplied BGRA foreground (`DST_OVER`). Uses a warm brown-gray tint in light
+/// mode (`rgb(50, 42, 32)`), a smooth `smoothstep(-0.5, 0.5, pill_d)` inner edge mask to prevent
+/// 1px dark seams on D2D anti-aliased corners, and a smooth outer window forcing strict zero alpha
+/// on all 4 outer borders (`max_r = 16.5` inside `HUD_SHADOW_PAD = 22.0`).
+pub fn composite_sdf_shadow_under(
+    pixels: &mut [u8],
+    phys_w: u32,
+    phys_h: u32,
+    dpi: u32,
+    light_theme: bool,
+) {
+    let scale = dpi.max(96) as f32 / 96.0;
+    let rad = 14.0f32;
+    let cx = HUD_SHADOW_PAD + HUD_PILL_W * 0.5;
+    let cy_pill = HUD_SHADOW_PAD + HUD_PILL_H * 0.5;
+    let hx = HUD_PILL_W * 0.5 - rad;
+    let hy = HUD_PILL_H * 0.5 - rad;
+    let sigma = 4.6f32;
+    let max_r = 16.5f32;
+    let win_span = 5.5f32;
+
+    let (off_x, off_y, shrink, peak_a, sh_r, sh_g, sh_b) = if light_theme {
+        (3.0f32, 5.5f32, 1.5f32, 0.14f32, 50.0 / 255.0, 42.0 / 255.0, 32.0 / 255.0)
+    } else {
+        (2.4f32, 4.8f32, 1.2f32, 0.44f32, 0.0f32, 0.0f32, 0.0f32)
+    };
+    let cx_shadow = cx + off_x;
+    let cy_shadow = cy_pill + off_y;
+
+    for py in 0..phys_h {
+        let ly = (py as f32 + 0.5) / scale;
+        let qy_pill = (ly - cy_pill).abs() - hy;
+        let qy_sh = (ly - cy_shadow).abs() - hy;
+        let row_off = (py * phys_w * 4) as usize;
+        for px in 0..phys_w {
+            let lx = (px as f32 + 0.5) / scale;
+            let qx_pill = (lx - cx).abs() - hx;
+            let pill_d = qx_pill.max(0.0).hypot(qy_pill.max(0.0)) + qx_pill.max(qy_pill).min(0.0) - rad;
+            if pill_d <= -0.5 {
+                continue; // Never darken through the matte pill interior.
+            }
+            let qx_sh = (lx - cx_shadow).abs() - hx;
+            let d_sh = qx_sh.max(0.0).hypot(qy_sh.max(0.0)) + qx_sh.max(qy_sh).min(0.0) - rad + shrink;
+            if d_sh >= max_r {
+                continue;
+            }
+            let ot = (pill_d + 0.5).clamp(0.0, 1.0);
+            let outside_mask = ot * ot * (3.0 - 2.0 * ot);
+            let wt = ((max_r - d_sh) / win_span).clamp(0.0, 1.0);
+            let win = wt * wt * (3.0 - 2.0 * wt);
+            let x = d_sh / sigma;
+            let cdf = 0.5 * (1.0 - (0.797_884_56 * x * (1.0 + 0.044_715 * x * x)).tanh());
+            let sa = (peak_a * cdf * win * outside_mask).clamp(0.0, 1.0);
+            if sa <= 0.0 {
+                continue;
+            }
+            let idx = row_off + (px * 4) as usize;
+            let fg_b = pixels[idx] as f32 / 255.0;
+            let fg_g = pixels[idx + 1] as f32 / 255.0;
+            let fg_r = pixels[idx + 2] as f32 / 255.0;
+            let fg_a = pixels[idx + 3] as f32 / 255.0;
+            let inv_fg = 1.0 - fg_a;
+            let out_a = (fg_a + sa * inv_fg).clamp(0.0, 1.0);
+            let out_b = (fg_b + sh_b * sa * inv_fg).clamp(0.0, out_a);
+            let out_g = (fg_g + sh_g * sa * inv_fg).clamp(0.0, out_a);
+            let out_r = (fg_r + sh_r * sa * inv_fg).clamp(0.0, out_a);
+            pixels[idx] = (out_b * 255.0).round() as u8;
+            pixels[idx + 1] = (out_g * 255.0).round() as u8;
+            pixels[idx + 2] = (out_r * 255.0).round() as u8;
+            pixels[idx + 3] = (out_a * 255.0).round() as u8;
+        }
+    }
+}
+
+pub fn hit_test_hud_button(logical_x: f32, logical_y: f32, data: &HudRenderData) -> Option<HudButton> {
+    let btn_cy = hud_vertical_layout(data.progress.is_some()).btn_cy;
+    if (logical_y - btn_cy).abs() > 18.0 {
+        return None;
+    }
+    let mid_prev_play = (BTN_PREV_CX + BTN_PLAY_CX) * 0.5;
+    let mid_play_next = (BTN_PLAY_CX + BTN_NEXT_CX) * 0.5;
+    if logical_x >= BTN_PREV_CX - 14.5 && logical_x < mid_prev_play {
+        data.can_prev.then_some(HudButton::Prev)
+    } else if logical_x >= mid_prev_play && logical_x < mid_play_next {
+        data.can_toggle.then_some(HudButton::PlayPause)
+    } else if logical_x >= mid_play_next && logical_x <= BTN_NEXT_CX + 14.5 {
+        data.can_next.then_some(HudButton::Next)
+    } else {
+        None
+    }
+}
+
+fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+fn rect(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
+    D2D_RECT_F { left, top, right, bottom }
+}
+
+fn v2(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+
+pub struct HudRenderer {
+    d2d: ID2D1Factory,
+    _dwrite: IDWriteFactory,
+    wic: IWICImagingFactory,
+    fmt_title: IDWriteTextFormat,
+    fmt_sub: IDWriteTextFormat,
+    _ellipsis_title: IDWriteInlineObject,
+    _ellipsis_sub: IDWriteInlineObject,
+}
+
+impl HudRenderer {
+    pub fn new() -> Result<Self, String> {
+        unsafe {
+            let d2d: ID2D1Factory =
+                D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+                    .map_err(|e| format!("D2D1CreateFactory failed: {e}"))?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
+                .map_err(|e| format!("DWriteCreateFactory failed: {e}"))?;
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("WIC factory failed: {e}"))?;
+
+            let fmt_title = dwrite
+                .CreateTextFormat(
+                    w!("Segoe UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    13.0,
+                    w!(""),
+                )
+                .map_err(|e| format!("CreateTextFormat title failed: {e}"))?;
+            let _ = fmt_title.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = fmt_title.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = fmt_title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let ellipsis_title = dwrite
+                .CreateEllipsisTrimmingSign(&fmt_title)
+                .map_err(|e| format!("CreateEllipsisTrimmingSign title failed: {e}"))?;
+            let trim = DWRITE_TRIMMING {
+                granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                delimiter: 0,
+                delimiterCount: 0,
+            };
+            let _ = fmt_title.SetTrimming(&trim, Some(&ellipsis_title));
+
+            let fmt_sub = dwrite
+                .CreateTextFormat(
+                    w!("Segoe UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_REGULAR,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    10.5,
+                    w!(""),
+                )
+                .map_err(|e| format!("CreateTextFormat sub failed: {e}"))?;
+            let _ = fmt_sub.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = fmt_sub.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = fmt_sub.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let ellipsis_sub = dwrite
+                .CreateEllipsisTrimmingSign(&fmt_sub)
+                .map_err(|e| format!("CreateEllipsisTrimmingSign sub failed: {e}"))?;
+            let _ = fmt_sub.SetTrimming(&trim, Some(&ellipsis_sub));
+
+            Ok(Self {
+                d2d,
+                _dwrite: dwrite,
+                wic,
+                fmt_title,
+                fmt_sub,
+                _ellipsis_title: ellipsis_title,
+                _ellipsis_sub: ellipsis_sub,
+            })
+        }
+    }
+
+    fn make_triangle(&self, p0: (f32, f32), p1: (f32, f32), p2: (f32, f32)) -> Option<ID2D1PathGeometry> {
+        unsafe {
+            let geom = self.d2d.CreatePathGeometry().ok()?;
+            let sink = geom.Open().ok()?;
+            sink.BeginFigure(v2(p0.0, p0.1), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(v2(p1.0, p1.1));
+            sink.AddLine(v2(p2.0, p2.1));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close().ok()?;
+            Some(geom)
+        }
+    }
+
+    /// Renders the pill + soft drop shadow into a premultiplied BGRA byte buffer (`32bppPBGRA`).
+    pub fn render_pbgra(&self, dpi: u32, data: &HudRenderData) -> Result<(u32, u32, Vec<u8>), String> {
+        let dpi_clamped = dpi.max(96);
+        let scale = dpi_clamped as f32 / 96.0;
+        let phys_w = (HUD_TOTAL_W * scale).round() as u32;
+        let phys_h = (HUD_TOTAL_H * scale).round() as u32;
+
+        unsafe {
+            let bmp = self
+                .wic
+                .CreateBitmap(
+                    phys_w,
+                    phys_h,
+                    &GUID_WICPixelFormat32bppPBGRA,
+                    WICBitmapCacheOnDemand,
+                )
+                .map_err(|e| format!("WIC CreateBitmap failed: {e}"))?;
+
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: dpi_clamped as f32,
+                dpiY: dpi_clamped as f32,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            let rt: ID2D1RenderTarget = self
+                .d2d
+                .CreateWicBitmapRenderTarget(&bmp, &props)
+                .map_err(|e| format!("CreateWicBitmapRenderTarget failed: {e}"))?;
+            // Mandatory: prevent ClearType from corrupting layered window alpha channel.
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+            rt.BeginDraw();
+            rt.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+
+            let pl = HUD_SHADOW_PAD;
+            let pt = HUD_SHADOW_PAD;
+            let pr = HUD_SHADOW_PAD + HUD_PILL_W;
+            let pb = HUD_SHADOW_PAD + HUD_PILL_H;
+            let rad = 14.0;
+
+            // High-opacity matte pill surface (honest finish without fake Backdrop blur).
+            let (bg, border, top_hi, fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
+                (
+                    color(0.980, 0.973, 0.961, 0.95), // #FAF8F5 @ 95%
+                    color(0.149, 0.125, 0.094, 0.10),
+                    color(1.0, 1.0, 1.0, 0.78),
+                    color(0.110, 0.106, 0.098, 0.96), // #1C1B19
+                    color(0.420, 0.396, 0.365, 0.92), // #6B655D
+                    color(0.0, 0.0, 0.0, 0.075),
+                    color(0.0, 0.0, 0.0, 0.095),
+                )
+            } else {
+                (
+                    color(0.078, 0.086, 0.114, 0.91), // #14161D @ 91%
+                    color(1.0, 1.0, 1.0, 0.11),
+                    color(1.0, 1.0, 1.0, 0.045),
+                    color(0.949, 0.957, 0.973, 0.96), // #F2F4F8
+                    color(0.604, 0.635, 0.698, 0.90), // #9AA2B2
+                    color(1.0, 1.0, 1.0, 0.105),
+                    color(1.0, 1.0, 1.0, 0.105),
+                )
+            };
+
+            let pill_rr = D2D1_ROUNDED_RECT {
+                rect: rect(pl, pt, pr, pb),
+                radiusX: rad,
+                radiusY: rad,
+            };
+            if let Ok(br_bg) = rt.CreateSolidColorBrush(&bg, None) {
+                rt.FillRoundedRectangle(&pill_rr, &br_bg);
+            }
+            if let Ok(br_hi) = rt.CreateSolidColorBrush(&top_hi, None) {
+                rt.DrawLine(v2(pl + rad, pt + 1.0), v2(pr - rad, pt + 1.0), &br_hi, 1.0, None);
+            }
+            if let Ok(br_bd) = rt.CreateSolidColorBrush(&border, None) {
+                let bd_rr = D2D1_ROUNDED_RECT {
+                    rect: rect(pl + 0.5, pt + 0.5, pr - 0.5, pb - 0.5),
+                    radiusX: rad - 0.5,
+                    radiusY: rad - 0.5,
+                };
+                rt.DrawRoundedRectangle(&bd_rr, &br_bd, 1.0, None);
+            }
+
+            // Left text column (148 logical px wide; ellipsis on overflow; CJK + Emoji safe).
+            let v = hud_vertical_layout(data.progress.is_some());
+            let btn_cy = v.btn_cy;
+            let text_left = pl + 14.0;
+            let text_right = pl + HUD_PILL_W - 96.0;
+            let title_str = if data.title.trim().is_empty() {
+                "Vinyl Studio"
+            } else {
+                data.title.as_str()
+            };
+            let title_u16: Vec<u16> = title_str.encode_utf16().collect();
+            if let Ok(br_main) = rt.CreateSolidColorBrush(&fg_main, None) {
+                rt.DrawText(
+                    &title_u16,
+                    &self.fmt_title,
+                    &rect(text_left, v.title_top, text_right, v.title_bottom),
+                    &br_main,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+
+            let mut sub_left = text_left;
+            if data.has_session && data.is_playing {
+                let dot_col = if data.light_theme {
+                    color(LIGHT_AMBER_RGB[0], LIGHT_AMBER_RGB[1], LIGHT_AMBER_RGB[2], 0.96)
+                } else {
+                    color(0.89, 0.60, 0.27, 0.96)
+                };
+                if let Ok(br_dot) = rt.CreateSolidColorBrush(&dot_col, None) {
+                    rt.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: v2(text_left + 2.8, v.dot_cy),
+                            radiusX: 2.5,
+                            radiusY: 2.5,
+                        },
+                        &br_dot,
+                    );
+                }
+                sub_left += 9.0;
+            }
+            let sub_u16: Vec<u16> = data.subtitle.encode_utf16().collect();
+            if let Ok(br_sub) = rt.CreateSolidColorBrush(&fg_sub, None) {
+                rt.DrawText(
+                    &sub_u16,
+                    &self.fmt_sub,
+                    &rect(sub_left, v.sub_top, text_right, v.sub_bottom),
+                    &br_sub,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+
+            // Right vector transport controls (Prev | Play/Pause | Next).
+            let draw_hover = |btn: HudButton, cx: f32, enabled: bool| {
+                if enabled && data.hover_btn == Some(btn) {
+                    if let Ok(br_hv) = rt.CreateSolidColorBrush(&hover_bg, None) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE { point: v2(cx, btn_cy), radiusX: 11.5, radiusY: 11.5 },
+                            &br_hv,
+                        );
+                    }
+                }
+            };
+            let btn_brush = |enabled: bool, strong: bool| {
+                let alpha = if !enabled {
+                    0.26
+                } else if strong {
+                    0.95
+                } else {
+                    0.72
+                };
+                let c = if data.light_theme {
+                    color(0.110, 0.106, 0.098, alpha)
+                } else {
+                    color(0.949, 0.957, 0.973, alpha)
+                };
+                rt.CreateSolidColorBrush(&c, None)
+            };
+
+            // Prev icon
+            draw_hover(HudButton::Prev, BTN_PREV_CX, data.can_prev);
+            if let Ok(br) = btn_brush(data.can_prev, false) {
+                let bar = D2D1_ROUNDED_RECT {
+                    rect: rect(BTN_PREV_CX - 5.2, btn_cy - 4.8, BTN_PREV_CX - 3.6, btn_cy + 4.8),
+                    radiusX: 0.7,
+                    radiusY: 0.7,
+                };
+                rt.FillRoundedRectangle(&bar, &br);
+                if let Some(tri) = self.make_triangle(
+                    (BTN_PREV_CX - 3.2, btn_cy),
+                    (BTN_PREV_CX + 4.4, btn_cy - 4.8),
+                    (BTN_PREV_CX + 4.4, btn_cy + 4.8),
+                ) {
+                    rt.FillGeometry(&tri, &br, None);
+                }
+            }
+
+            // Play / Pause icon
+            draw_hover(HudButton::PlayPause, BTN_PLAY_CX, data.can_toggle);
+            if let Ok(br) = btn_brush(data.can_toggle, true) {
+                if data.is_playing {
+                    for dx in [-4.0f32, 1.4f32] {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect: rect(BTN_PLAY_CX + dx, btn_cy - 5.8, BTN_PLAY_CX + dx + 2.6, btn_cy + 5.8),
+                            radiusX: 0.9,
+                            radiusY: 0.9,
+                        };
+                        rt.FillRoundedRectangle(&rr, &br);
+                    }
+                } else if let Some(tri) = self.make_triangle(
+                    (BTN_PLAY_CX - 3.8, btn_cy - 6.0),
+                    (BTN_PLAY_CX + 5.6, btn_cy),
+                    (BTN_PLAY_CX - 3.8, btn_cy + 6.0),
+                ) {
+                    rt.FillGeometry(&tri, &br, None);
+                }
+            }
+
+            // Next icon
+            draw_hover(HudButton::Next, BTN_NEXT_CX, data.can_next);
+            if let Ok(br) = btn_brush(data.can_next, false) {
+                let bar = D2D1_ROUNDED_RECT {
+                    rect: rect(BTN_NEXT_CX + 3.6, btn_cy - 4.8, BTN_NEXT_CX + 5.2, btn_cy + 4.8),
+                    radiusX: 0.7,
+                    radiusY: 0.7,
+                };
+                rt.FillRoundedRectangle(&bar, &br);
+                if let Some(tri) = self.make_triangle(
+                    (BTN_NEXT_CX + 3.2, btn_cy),
+                    (BTN_NEXT_CX - 4.4, btn_cy - 4.8),
+                    (BTN_NEXT_CX - 4.4, btn_cy + 4.8),
+                ) {
+                    rt.FillGeometry(&tri, &br, None);
+                }
+            }
+
+            // Bottom 2px progress line (ONLY when real total duration > 0 is reported!).
+            if let Some(p) = data.progress {
+                let pct = p.clamp(0.0, 1.0);
+                let tx0 = pl + 14.0;
+                let tx1 = pr - 14.0;
+                let ty = pb - 6.5;
+                if let Ok(br_tr) = rt.CreateSolidColorBrush(&track_bg, None) {
+                    let tr_rr = D2D1_ROUNDED_RECT {
+                        rect: rect(tx0, ty, tx1, ty + 2.0),
+                        radiusX: 1.0,
+                        radiusY: 1.0,
+                    };
+                    rt.FillRoundedRectangle(&tr_rr, &br_tr);
+                }
+                if pct > 0.002 {
+                    let fx1 = tx0 + (tx1 - tx0) * pct;
+                    let fill_col = if data.light_theme {
+                        color(LIGHT_AMBER_RGB[0], LIGHT_AMBER_RGB[1], LIGHT_AMBER_RGB[2], 0.92)
+                    } else {
+                        color(
+                            (data.accent_rgb[0] * 0.55 + 0.40).clamp(0.45, 0.96),
+                            (data.accent_rgb[1] * 0.55 + 0.35).clamp(0.40, 0.94),
+                            (data.accent_rgb[2] * 0.55 + 0.25).clamp(0.30, 0.92),
+                            0.92,
+                        )
+                    };
+                    if let Ok(br_fl) = rt.CreateSolidColorBrush(&fill_col, None) {
+                        let fl_rr = D2D1_ROUNDED_RECT {
+                            rect: rect(tx0, ty, fx1.max(tx0 + 2.0), ty + 2.0),
+                            radiusX: 1.0,
+                            radiusY: 1.0,
+                        };
+                        rt.FillRoundedRectangle(&fl_rr, &br_fl);
+                    }
+                }
+            }
+
+            rt.EndDraw(None, None)
+                .map_err(|e| format!("D2D EndDraw failed: {e}"))?;
+
+            let stride = phys_w * 4;
+            let mut pixels = vec![0u8; (stride * phys_h) as usize];
+            bmp.CopyPixels(std::ptr::null(), stride, &mut pixels)
+                .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
+            composite_sdf_shadow_under(&mut pixels, phys_w, phys_h, dpi_clamped, data.light_theme);
+
+            Ok((phys_w, phys_h, pixels))
+        }
+    }
+}

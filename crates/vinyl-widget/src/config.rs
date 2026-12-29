@@ -126,6 +126,8 @@ pub struct WidgetConfig {
     pub always_on_top: bool,
     pub click_through_locked: bool,
     pub adaptive_30fps: bool,
+    pub show_hover_hud: bool,
+    pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -143,6 +145,8 @@ impl Default for WidgetConfig {
             always_on_top: true,
             click_through_locked: false,
             adaptive_30fps: true,
+            show_hover_hud: true,
+            pinned_source: None,
             ignored_sources: Vec::new(),
             extra: serde_json::Map::new(),
         }

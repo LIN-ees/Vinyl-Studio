@@ -30,12 +30,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::config::{FinishKind, PlinthKind, SpeedPreset};
+use crate::media_source::{are_all_browsers_blocked, friendly_source_name, is_ignored, SessionSummary};
 use crate::physics::hit_test_ndc;
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 pub const WM_MENU_ACTION: u32 = WM_APP + 2;
 pub const WM_CAPTURE_LOST: u32 = WM_APP + 3;
 pub const WM_CONFIG_SYNC_FWD: u32 = WM_APP + 4;
+pub const WM_THEME_CHANGED: u32 = WM_APP + 5;
 
 // Menu command IDs
 pub const CMD_PLAY_PAUSE: usize = 101;
@@ -59,7 +61,16 @@ pub const CMD_TOGGLE_TOPMOST: usize = 501;
 pub const CMD_TOGGLE_LOCK: usize = 502;
 pub const CMD_OPEN_STUDIO: usize = 503;
 pub const CMD_TOGGLE_AUTOSTART: usize = 504;
+pub const CMD_TOGGLE_HOVER_HUD: usize = 505;
 pub const CMD_QUIT: usize = 599;
+pub const CMD_SRC_AUTO: usize = 600;
+pub const CMD_SRC_BLOCK_BROWSERS: usize = 601;
+pub const CMD_SRC_IGNORE_CURRENT: usize = 602;
+pub const CMD_SRC_CLEAR_BLOCKED: usize = 603;
+pub const CMD_SRC_PIN_BASE: usize = 620;
+pub const CMD_SRC_PIN_MAX: usize = 640;
+pub const CMD_SRC_UNBLOCK_BASE: usize = 650;
+pub const CMD_SRC_UNBLOCK_MAX: usize = 690;
 
 // Shared atomic snapshot read safely inside WM_NCHITTEST subclass callback
 static ARM_ANGLE_BITS: AtomicU32 = AtomicU32::new(0);
@@ -72,7 +83,7 @@ pub fn set_hit_test_state(arm_angle: f32, locked: bool, has_plinth: bool) {
     HAS_PLINTH.store(has_plinth, Ordering::Relaxed);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct MenuState {
     pub is_playing: bool,
     pub has_session: bool,
@@ -86,6 +97,11 @@ pub struct MenuState {
     pub always_on_top: bool,
     pub click_through_locked: bool,
     pub autostart: bool,
+    pub show_hover_hud: bool,
+    pub active_app_id: String,
+    pub pinned_source: Option<String>,
+    pub ignored_sources: Vec<String>,
+    pub sessions: Vec<SessionSummary>,
 }
 
 static MENU_STATE_PTR: std::sync::Mutex<Option<MenuState>> = std::sync::Mutex::new(None);
@@ -135,6 +151,45 @@ pub fn flush_menu_themes() {
             }
         }
     }
+}
+
+/// Reads Windows app light/dark preference (`AppsUseLightTheme == 1`). Defaults to dark (`false`).
+pub fn is_system_light_theme() -> bool {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
+        REG_DWORD, REG_VALUE_TYPE,
+    };
+    let mut hkey = HKEY::default();
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            Some(0),
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return false;
+    }
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let mut kind = REG_VALUE_TYPE::default();
+    let q_rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            w!("AppsUseLightTheme"),
+            None,
+            Some(&mut kind),
+            Some(&mut val as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    q_rc == ERROR_SUCCESS && kind == REG_DWORD && val == 1
 }
 
 /// Safely truncate a Rust UTF-8 string to fit within `max_utf16_units` UTF-16 code units
@@ -190,11 +245,59 @@ fn wide_z(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
 }
 
+unsafe fn append_media_source_menu(parent: windows::Win32::UI::WindowsAndMessaging::HMENU, st: &MenuState) {
+    let Ok(sub) = CreatePopupMenu() else { return };
+    let auto_f = if st.pinned_source.is_none() { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(sub, MF_STRING | auto_f, CMD_SRC_AUTO, w!("Auto (Smart)"));
+
+    if let Some(ref pin) = st.pinned_source {
+        let present = st.sessions.iter().any(|s| s.app_id.eq_ignore_ascii_case(pin));
+        if !present {
+            let lbl = format!("Pinned: {} (Offline)", friendly_source_name(pin));
+            let _ = AppendMenuW(sub, MF_STRING | MF_CHECKED | MF_GRAYED, 0, PCWSTR(wide_z(&lbl).as_ptr()));
+        }
+    }
+
+    if !st.sessions.is_empty() {
+        let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+        for (i, s) in st.sessions.iter().take(CMD_SRC_PIN_MAX - CMD_SRC_PIN_BASE).enumerate() {
+            let pinned = st.pinned_source.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&s.app_id));
+            let blocked = is_ignored(&s.app_id, &st.ignored_sources);
+            let prefix = if s.is_playing { "▶ " } else { "" };
+            let suffix = if blocked { " (Blocked)" } else { "" };
+            let lbl = format!("{prefix}{}{suffix}", s.friendly_name);
+            let flag = if pinned { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(sub, MF_STRING | flag, CMD_SRC_PIN_BASE + i, PCWSTR(wide_z(&lbl).as_ptr()));
+        }
+    }
+
+    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+    let bb_flag = if are_all_browsers_blocked(&st.ignored_sources) { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(sub, MF_STRING | bb_flag, CMD_SRC_BLOCK_BROWSERS, w!("Block Browsers (Edge/Chrome/Firefox)"));
+    if !st.active_app_id.is_empty() {
+        let lbl = format!("Ignore \"{}\"", friendly_source_name(&st.active_app_id));
+        let _ = AppendMenuW(sub, MF_STRING, CMD_SRC_IGNORE_CURRENT, PCWSTR(wide_z(&lbl).as_ptr()));
+    }
+    if !st.ignored_sources.is_empty() {
+        if let Ok(blk) = CreatePopupMenu() {
+            for (i, pat) in st.ignored_sources.iter().take(CMD_SRC_UNBLOCK_MAX - CMD_SRC_UNBLOCK_BASE).enumerate() {
+                let name = friendly_source_name(pat);
+                let lbl = if name.eq_ignore_ascii_case(pat) { format!("Unblock {name}") } else { format!("Unblock {name} ({pat})") };
+                let _ = AppendMenuW(blk, MF_STRING, CMD_SRC_UNBLOCK_BASE + i, PCWSTR(wide_z(&lbl).as_ptr()));
+            }
+            let _ = AppendMenuW(blk, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(blk, MF_STRING, CMD_SRC_CLEAR_BLOCKED, w!("Clear All Blocked"));
+            let _ = AppendMenuW(sub, MF_POPUP, blk.0 as usize, w!("Blocked Sources"));
+        }
+    }
+    let _ = AppendMenuW(parent, MF_POPUP, sub.0 as usize, w!("Media Source"));
+}
+
 pub fn show_context_menu(hwnd: HWND) {
     let st = MENU_STATE_PTR
         .lock()
         .ok()
-        .and_then(|g| *g)
+        .and_then(|g| g.clone())
         .unwrap_or(MenuState {
             is_playing: false,
             has_session: false,
@@ -208,6 +311,11 @@ pub fn show_context_menu(hwnd: HWND) {
             always_on_top: true,
             click_through_locked: false,
             autostart: false,
+            show_hover_hud: true,
+            active_app_id: String::new(),
+            pinned_source: None,
+            ignored_sources: Vec::new(),
+            sessions: Vec::new(),
         });
 
     unsafe {
@@ -220,6 +328,7 @@ pub fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, play_flags, CMD_PLAY_PAUSE, PCWSTR(wide_z(play_lbl).as_ptr()));
         let _ = AppendMenuW(menu, prev_flags, CMD_PREV, w!("Previous Track"));
         let _ = AppendMenuW(menu, next_flags, CMD_NEXT, w!("Next Track"));
+        append_media_source_menu(menu, &st);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
 
         // Finish submenu (4 materials)
@@ -277,6 +386,8 @@ pub fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING | lock_f, CMD_TOGGLE_LOCK, w!("Lock Click-Through"));
         let auto_f = if st.autostart { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | auto_f, CMD_TOGGLE_AUTOSTART, w!("Start with Windows"));
+        let hud_f = if st.show_hover_hud { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING | hud_f, CMD_TOGGLE_HOVER_HUD, w!("Show Hover HUD"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
@@ -354,6 +465,9 @@ extern "system" fn widget_subclass_proc(
                 let wide = unsafe { PCWSTR(lparam.0 as *const u16).to_string().unwrap_or_default() };
                 if wide.eq_ignore_ascii_case("ImmersiveColorSet") {
                     flush_menu_themes();
+                    unsafe {
+                        let _ = PostMessageW(Some(hwnd), WM_THEME_CHANGED, WPARAM(0), LPARAM(0));
+                    }
                 }
             }
         }

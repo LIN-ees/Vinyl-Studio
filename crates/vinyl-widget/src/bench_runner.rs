@@ -55,6 +55,11 @@ pub struct CliOpts {
     pub bench_spin30_sec: u64,
     pub bench_idle_sec: u64,
     pub cold_only: bool,
+    pub hud_preview: Option<String>,
+    pub hud_cycle_test: bool,
+    pub hud_no_progress: bool,
+    pub logical_size_override: Option<u32>,
+    pub hud_preview_sec: u64,
 }
 
 pub fn parse_cli() -> CliOpts {
@@ -72,6 +77,11 @@ pub fn parse_cli() -> CliOpts {
         bench_spin30_sec: 0,
         bench_idle_sec: 20,
         cold_only: false,
+        hud_preview: None,
+        hud_cycle_test: false,
+        hud_no_progress: false,
+        logical_size_override: None,
+        hud_preview_sec: 4,
     };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
@@ -102,6 +112,11 @@ pub fn parse_cli() -> CliOpts {
                     _ => None,
                 };
             }
+            "--hud-preview" => opts.hud_preview = it.next(),
+            "--hud-cycle-test" => opts.hud_cycle_test = true,
+            "--no-progress" => opts.hud_no_progress = true,
+            "--logical-size" => opts.logical_size_override = it.next().and_then(|v| v.parse().ok()),
+            "--preview-sec" => opts.hud_preview_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(4),
             "--plinth" => {
                 opts.bench_plinth = match it.next().as_deref() {
                     Some("none") => Some(PlinthKind::None),
@@ -321,7 +336,7 @@ pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>)) {
 pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel::<SmtcEvent>();
-    let handle = spawn_smtc_thread(Vec::new(), dump_cover, move |ev| {
+    let handle = spawn_smtc_thread(None, Vec::new(), dump_cover, move |ev| {
         let _ = tx.send(ev);
     });
     let t0 = Instant::now();
@@ -351,6 +366,7 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
                     saw_cover = true;
                 }
                 SmtcEvent::CoverFallbackDefault => emit("COVER_FALLBACK_DEFAULT"),
+                SmtcEvent::SessionsList(list) => emit(&format!("SMTC_SESSIONS count={}", list.len())),
             }
         }
         if initial_state.is_some() && saw_cover {
