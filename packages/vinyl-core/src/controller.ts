@@ -59,6 +59,7 @@ export class VinylTurntable {
   private isPlaying = false;
   private progress = 0;
   private perfTier: PerfTier = 'high60';
+  private audioMuted = false;
   private volume = 0.85;
   private crackle = 0.38;
   private hifiBypass = false;
@@ -153,7 +154,9 @@ export class VinylTurntable {
 
   private handlePointerDown = (e: PointerEvent): void => {
     if (this.manualFrozen || this.perfTier === 'eco_css') return;
-    void this.audio.ensureInitialized();
+    if (!this.audioMuted) {
+      void this.audio.ensureInitialized();
+    }
     const pt = this.toNormCoords(e.clientX, e.clientY);
 
     if (hitTestTonearm(pt.x, pt.y, this.tonearm.angle)) {
@@ -262,7 +265,9 @@ export class VinylTurntable {
   };
 
   async togglePlay(): Promise<void> {
-    await this.audio.ensureInitialized();
+    if (!this.audioMuted) {
+      await this.audio.ensureInitialized();
+    }
     if (this.isPlaying) {
       this.isPlaying = false;
       this.motor.isPowered = false;
@@ -343,6 +348,18 @@ export class VinylTurntable {
     this.volume = Math.max(0, Math.min(1, level));
     this.audio.setVolume(this.volume);
     this.emitState(true);
+  }
+
+  setAudioMuted(muted: boolean): void {
+    this.audioMuted = muted;
+    if (!muted && this.isPlaying) {
+      void this.audio.ensureInitialized().then(() => {
+        if (this.isPlaying && !this.audioMuted) {
+          this.audio.setNeedleDown(true);
+          this.audio.setVelocity(this.motor.audioSpeedRatio);
+        }
+      });
+    }
   }
 
   seek(progress: number): void {

@@ -8,6 +8,7 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 use windows::core::{w, PCSTR, PCWSTR};
 use windows::Win32::Foundation::{
@@ -15,23 +16,21 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
-use windows::Win32::UI::Shell::{
-    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP,
-    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
-};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    GetWindowLongPtrW, GetWindowRect, PostMessageW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, TrackPopupMenuEx, GWL_EXSTYLE, HICON, HTCLIENT, HTTRANSPARENT, MF_CHECKED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_APP, WM_CAPTURECHANGED, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WS_EX_TRANSPARENT,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
+    PostMessageW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    TrackPopupMenuEx, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, MF_CHECKED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL, WM_POWERBROADCAST,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WS_EX_TRANSPARENT,
 };
 
 use crate::config::{FinishKind, PlinthKind, SpeedPreset};
 use crate::media_source::{are_all_browsers_blocked, friendly_source_name, is_ignored, SessionSummary};
 use crate::physics::hit_test_ndc;
+pub use crate::tray_icon::{load_embedded_window_icons, TrayIcon};
 
 pub const WM_TRAY_CALLBACK: u32 = WM_APP + 1;
 pub const WM_MENU_ACTION: u32 = WM_APP + 2;
@@ -39,6 +38,19 @@ pub const WM_CAPTURE_LOST: u32 = WM_APP + 3;
 pub const WM_CONFIG_SYNC_FWD: u32 = WM_APP + 4;
 pub const WM_THEME_CHANGED: u32 = WM_APP + 5;
 pub const WM_HUD_SEEK: u32 = WM_APP + 6;
+pub const WM_TASKBAR_CREATED: u32 = WM_APP + 7;
+pub const WM_DISPLAY_CHANGED: u32 = WM_APP + 8;
+pub const WM_POWER_STATE: u32 = WM_APP + 9;
+
+const PBT_APMSUSPEND: usize = 0x0004;
+const PBT_APMRESUMESUSPEND: usize = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: usize = 0x0012;
+const SPI_SETWORKAREA_ID: usize = 0x002F;
+
+static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
+fn taskbar_created_msg_id() -> u32 {
+    *TASKBAR_CREATED_MSG.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
 
 // Menu command IDs
 pub const CMD_PLAY_PAUSE: usize = 101;
@@ -156,8 +168,7 @@ pub fn flush_menu_themes() {
     }
 }
 
-/// Reads Windows app light/dark preference (`AppsUseLightTheme == 1`). Defaults to dark (`false`).
-pub fn is_system_light_theme() -> bool {
+fn read_personalize_dword(name: PCWSTR) -> Option<u32> {
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE,
@@ -174,7 +185,7 @@ pub fn is_system_light_theme() -> bool {
         )
     };
     if rc != ERROR_SUCCESS {
-        return false;
+        return None;
     }
     let mut val: u32 = 0;
     let mut size: u32 = std::mem::size_of::<u32>() as u32;
@@ -182,7 +193,7 @@ pub fn is_system_light_theme() -> bool {
     let q_rc = unsafe {
         RegQueryValueExW(
             hkey,
-            w!("AppsUseLightTheme"),
+            name,
             None,
             Some(&mut kind),
             Some(&mut val as *mut u32 as *mut u8),
@@ -192,7 +203,23 @@ pub fn is_system_light_theme() -> bool {
     unsafe {
         let _ = RegCloseKey(hkey);
     }
-    q_rc == ERROR_SUCCESS && kind == REG_DWORD && val == 1
+    if q_rc == ERROR_SUCCESS && kind == REG_DWORD {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// Reads Windows app light/dark preference (`AppsUseLightTheme == 1`). Defaults to dark (`false`).
+pub fn is_system_light_theme() -> bool {
+    read_personalize_dword(w!("AppsUseLightTheme")) == Some(1)
+}
+
+/// Reads Windows 11 taskbar light/dark preference (`SystemUsesLightTheme == 1`).
+pub fn is_taskbar_light_theme() -> bool {
+    read_personalize_dword(w!("SystemUsesLightTheme"))
+        .map(|v| v == 1)
+        .unwrap_or_else(is_system_light_theme)
 }
 
 /// Safely truncate a Rust UTF-8 string to fit within `max_utf16_units` UTF-16 code units
@@ -397,7 +424,7 @@ pub fn show_context_menu(hwnd: HWND) {
             let _ = AppendMenuW(sub, MF_STRING | dyn_f, CMD_TOGGLE_DYNAMIC_ACCENT, w!("Dynamic Accent Color"));
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Hover HUD"));
         }
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Open Studio..."));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_STUDIO, w!("Appearance Studio..."));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
 
@@ -438,6 +465,13 @@ extern "system" fn widget_subclass_proc(
         }
         return LRESULT(0);
     }
+    let tc_msg = taskbar_created_msg_id();
+    if tc_msg != 0 && msg == tc_msg {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_TASKBAR_CREATED, WPARAM(0), LPARAM(0));
+        }
+        return LRESULT(0);
+    }
     match msg {
         WM_NCHITTEST => {
             if CLICK_THROUGH_LOCKED.load(Ordering::Relaxed) {
@@ -468,8 +502,30 @@ extern "system" fn widget_subclass_proc(
                 }
             }
         }
+        WM_DISPLAYCHANGE => {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_DISPLAY_CHANGED, WPARAM(0), LPARAM(0));
+            }
+        }
+        WM_POWERBROADCAST => {
+            let state = match wparam.0 {
+                PBT_APMSUSPEND => Some(1usize),
+                PBT_APMRESUMESUSPEND | PBT_APMRESUMEAUTOMATIC => Some(0usize),
+                _ => None,
+            };
+            if let Some(s) = state {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_POWER_STATE, WPARAM(s), LPARAM(0));
+                }
+            }
+        }
         WM_SETTINGCHANGE => {
-            // Dynamically refresh Windows 11 light/dark menu themes on ImmersiveColorSet changes
+            if wparam.0 == SPI_SETWORKAREA_ID {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_DISPLAY_CHANGED, WPARAM(0), LPARAM(0));
+                }
+            }
+            // Dynamically refresh Windows 11 light/dark menu & tray themes on ImmersiveColorSet changes
             if lparam.0 != 0 {
                 let wide = unsafe { PCWSTR(lparam.0 as *const u16).to_string().unwrap_or_default() };
                 if wide.eq_ignore_ascii_case("ImmersiveColorSet") {
@@ -495,98 +551,5 @@ extern "system" fn widget_subclass_proc(
 pub fn install_subclass(hwnd: HWND) {
     unsafe {
         let _ = SetWindowSubclass(hwnd, Some(widget_subclass_proc), 1, 0);
-    }
-}
-
-pub struct TrayIcon {
-    hwnd: HWND,
-    hicon: HICON,
-}
-
-fn create_vinyl_hicon() -> HICON {
-    let sz = 16usize;
-    let mut color = vec![0u8; sz * sz * 4]; // BGRA
-    let mut mask = vec![0u8; sz * sz / 8];
-    for y in 0..sz {
-        for x in 0..sz {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let r = dx.hypot(dy);
-            let i = (y * sz + x) * 4;
-            if r <= 7.2 {
-                if r <= 2.3 {
-                    // Warm amber center label
-                    color[i] = 96;
-                    color[i + 1] = 174;
-                    color[i + 2] = 240;
-                    color[i + 3] = 255;
-                } else {
-                    color[i] = 36;
-                    color[i + 1] = 34;
-                    color[i + 2] = 32;
-                    color[i + 3] = 255;
-                }
-            } else {
-                mask[y * (sz / 8) + x / 8] |= 1 << (7 - (x % 8));
-            }
-        }
-    }
-    unsafe { CreateIcon(None, sz as i32, sz as i32, 1, 32, mask.as_ptr(), color.as_ptr()).unwrap_or_default() }
-}
-
-impl TrayIcon {
-    pub fn new(hwnd: HWND, tip: &str) -> Self {
-        let hicon = create_vinyl_hicon();
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAY_CALLBACK,
-            hIcon: hicon,
-            ..Default::default()
-        };
-        let t = truncate_utf16_safe(tip, 127);
-        for (i, &u) in t.iter().take(128).enumerate() {
-            nid.szTip[i] = u;
-        }
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
-        }
-        Self { hwnd, hicon }
-    }
-
-    pub fn update_tooltip(&self, tip: &str) {
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            uFlags: NIF_TIP,
-            ..Default::default()
-        };
-        let t = truncate_utf16_safe(tip, 127);
-        for (i, &u) in t.iter().take(128).enumerate() {
-            nid.szTip[i] = u;
-        }
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
-        }
-    }
-}
-
-impl Drop for TrayIcon {
-    fn drop(&mut self) {
-        let nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.hwnd,
-            uID: 1,
-            ..Default::default()
-        };
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-            if !self.hicon.is_invalid() {
-                let _ = DestroyIcon(self.hicon);
-            }
-        }
     }
 }

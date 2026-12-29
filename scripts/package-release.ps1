@@ -42,7 +42,7 @@ Usage:
   1. Double-click vinyl-widget.exe to place the vinyl widget on your desktop.
   2. Drag to move; double-click or right-click to play/pause, switch finish/plinth/speed/size.
   3. Hover + Ctrl+Wheel adjusts widget size (160-520 px logical).
-  4. Right-click -> "Open Studio..." launches the full Studio window (closing it exits WebView2 completely).
+  4. Right-click -> "Appearance Studio..." launches the muted appearance preview window (closing it exits WebView2 completely).
   5. Right-click -> "Start with Windows" toggles opt-in startup via HKCU\...\Run.
   6. Right-click -> "Lock Click-Through" locks mouse pass-through; unlock from the system tray icon.
 

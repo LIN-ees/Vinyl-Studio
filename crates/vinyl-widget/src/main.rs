@@ -11,6 +11,7 @@ mod hud_input;
 mod hud_layout;
 mod hud_render;
 mod media_source;
+mod os_events;
 mod palette;
 mod physics;
 mod renderer;
@@ -19,6 +20,7 @@ mod smtc;
 mod studio_ipc;
 #[cfg(test)]
 mod tests;
+mod tray_icon;
 mod win32_shell;
 
 use std::sync::Arc;
@@ -39,29 +41,25 @@ use palette::VinylPalette;
 use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
 use renderer::VinylRenderer;
 use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
+use os_events::{configure_widget_window, show_fatal_error};
 use win32_shell::{
-    acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
-    is_system_light_theme, set_hit_test_state, show_context_menu, SingleInstanceGuard, TrayIcon,
-    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_HUD_SEEK, WM_MENU_ACTION, WM_THEME_CHANGED,
+    acquire_single_instance, init_dark_mode_menus, is_system_light_theme, set_hit_test_state,
+    show_context_menu, SingleInstanceGuard, TrayIcon, WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD,
+    WM_DISPLAY_CHANGED, WM_HUD_SEEK, WM_MENU_ACTION, WM_POWER_STATE, WM_TASKBAR_CREATED,
+    WM_THEME_CHANGED,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
     GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-};
+use windows::Win32::UI::Shell::DefSubclassProc;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::windows::WindowAttributesExtWindows;
-use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 enum WidgetEvent {
@@ -71,6 +69,9 @@ enum WidgetEvent {
     CaptureLost,
     ConfigReload,
     ThemeChanged,
+    TaskbarCreated,
+    DisplayChanged,
+    PowerState(bool),
 }
 
 static MENU_PROXY: std::sync::OnceLock<EventLoopProxy<WidgetEvent>> = std::sync::OnceLock::new();
@@ -83,25 +84,19 @@ extern "system" fn menu_forward_subclass(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
-    if msg == WM_MENU_ACTION {
-        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::MenuCmd(wparam.0)); }
-        return LRESULT(0);
-    }
-    if msg == WM_CAPTURE_LOST {
-        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::CaptureLost); }
-        return LRESULT(0);
-    }
-    if msg == WM_CONFIG_SYNC_FWD {
-        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ConfigReload); }
-        return LRESULT(0);
-    }
-    if msg == WM_THEME_CHANGED {
-        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::ThemeChanged); }
-        return LRESULT(0);
-    }
-    if msg == WM_HUD_SEEK {
-        let pct = (wparam.0 as f32 / 10_000.0).clamp(0.0, 1.0);
-        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(WidgetEvent::HudSeek(pct)); }
+    let ev = match msg {
+        WM_MENU_ACTION => Some(WidgetEvent::MenuCmd(wparam.0)),
+        WM_CAPTURE_LOST => Some(WidgetEvent::CaptureLost),
+        WM_CONFIG_SYNC_FWD => Some(WidgetEvent::ConfigReload),
+        WM_THEME_CHANGED => Some(WidgetEvent::ThemeChanged),
+        WM_TASKBAR_CREATED => Some(WidgetEvent::TaskbarCreated),
+        WM_DISPLAY_CHANGED => Some(WidgetEvent::DisplayChanged),
+        WM_POWER_STATE => Some(WidgetEvent::PowerState(wparam.0 != 0)),
+        WM_HUD_SEEK => Some(WidgetEvent::HudSeek((wparam.0 as f32 / 10_000.0).clamp(0.0, 1.0))),
+        _ => None,
+    };
+    if let Some(e) = ev {
+        if let Some(p) = MENU_PROXY.get() { let _ = p.send_event(e); }
         return LRESULT(0);
     }
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -144,6 +139,7 @@ pub(crate) struct WidgetApp {
     pub(crate) resize_hud_resume: Option<Instant>,
     pub(crate) seek_lock_until: Option<Instant>,
     pub(crate) seek_lock_epoch_ms: u64,
+    pub(crate) system_suspended: bool,
     cycle_stage: u8,
 }
 
@@ -199,7 +195,7 @@ impl WidgetApp {
         }
         end.was_drag
     }
-    fn cancel_drag(&mut self, release_os_capture: bool) -> bool {
+    pub(crate) fn cancel_drag(&mut self, release_os_capture: bool) -> bool {
         let end = self.drag.cancel(self.hwnd, release_os_capture);
         self.apply_drag_end(end)
     }
@@ -250,34 +246,30 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             } else {
                 WindowLevel::Normal
             });
-        let window = Arc::new(event_loop.create_window(attrs).expect("create_window"));
-        let hwnd = match window.window_handle().expect("window_handle").as_raw() {
-            RawWindowHandle::Win32(h) => HWND(h.hwnd.get() as *mut _),
-            _ => panic!("expected win32 handle"),
+        let silent = self.is_cli_silent();
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                show_fatal_error("Vinyl Studio", &format!("Failed to create window: {e}"), silent);
+                event_loop.exit();
+                return;
+            }
         };
-
-        let ex_after = unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let want = (ex & !(WS_EX_APPWINDOW.0 as isize))
-                | (WS_EX_TOOLWINDOW.0 as isize)
-                | if self.cfg.always_on_top { WS_EX_TOPMOST.0 as isize } else { 0 };
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, want);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            install_subclass(hwnd);
-            let _ = SetWindowSubclass(hwnd, Some(menu_forward_subclass), 2, 0);
-            GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+        let (hwnd, ex_after) = match configure_widget_window(
+            &window,
+            self.cfg.always_on_top,
+            self.cfg.click_through_locked,
+            self.cli.bench_mode,
+            Some(menu_forward_subclass),
+        ) {
+            Ok(pair) => pair,
+            Err(err) => {
+                show_fatal_error("Vinyl Studio", &err, silent);
+                event_loop.exit();
+                return;
+            }
         };
-        let has_no_redir = (ex_after & (WS_EX_NOREDIRECTIONBITMAP.0 as isize)) != 0;
-        assert!(has_no_redir, "WS_EX_NOREDIRECTIONBITMAP missing (exstyle=0x{ex_after:X})");
-        apply_click_through_style(hwnd, self.cfg.click_through_locked && !self.cli.bench_mode);
+        let has_no_redir = true;
 
         let win_dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
         emit(&format!("WIDGET_READY hwnd=0x{:X} pid={}", hwnd.0 as usize, std::process::id()));
@@ -287,7 +279,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             self.cfg.size_logical, self.cfg.finish, self.cfg.plinth
         ));
 
-        let renderer = VinylRenderer::new_windowed(
+        let renderer = match VinylRenderer::new_windowed(
             window.clone(),
             phys_size,
             phys_size,
@@ -296,7 +288,14 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             self.default_cover.0,
             &self.default_cover.1,
             self.default_palette,
-        );
+        ) {
+            Ok(r) => r,
+            Err(err) => {
+                show_fatal_error("Vinyl Studio — Graphics Error", &err, silent);
+                event_loop.exit();
+                return;
+            }
+        };
         emit(&format!(
             "SURFACE_INFO exstyle=0x{ex_after:X} no_redirection_bitmap={has_no_redir} swapchain_kind=DxgiFromVisual format={:?} alpha_mode={:?} cover_fmt=Rgba8Unorm adapter={}",
             renderer.surface_format, renderer.alpha_mode, renderer.adapter_name
@@ -453,7 +452,11 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             WidgetEvent::ConfigReload => { self.apply_synced_config(); }
             WidgetEvent::ThemeChanged => {
                 if let Some(ref mut h) = self.hud { h.sync_theme(is_system_light_theme()); }
+                if let Some(ref mut tray) = self.tray { tray.refresh_theme_and_dpi(); }
             }
+            WidgetEvent::TaskbarCreated => self.handle_taskbar_created(),
+            WidgetEvent::DisplayChanged => self.handle_display_changed(),
+            WidgetEvent::PowerState(suspended) => self.handle_power_state(suspended),
         }
     }
 
@@ -470,6 +473,9 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     r.resize(new_size.width, new_size.height);
                 }
                 self.draw_now();
+            }
+            WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
+                self.handle_scale_factor_changed(scale_factor, inner_size_writer);
             }
             WindowEvent::Focused(false) => { self.cancel_drag(true); }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -780,6 +786,7 @@ fn main() {
         resize_hud_resume: None,
         seek_lock_until: None,
         seek_lock_epoch_ms: 0,
+        system_suspended: false,
         cycle_stage: 0,
     };
     event_loop.run_app(&mut app).expect("run_app");

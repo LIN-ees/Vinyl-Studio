@@ -934,3 +934,97 @@ fn media_source_process_names_and_safe_uwp_aumid_validation() {
     assert!(!is_safe_uwp_aumid("Bad!App; calc.exe"));
     assert!(!is_safe_uwp_aumid("cloudmusic.exe"));
 }
+
+#[test]
+fn display_reclamp_recovers_only_offscreen_windows() {
+    let primary = (0, 0, 2560, 1380);
+    let secondary = (2560, 0, 4480, 1080);
+    // On secondary monitor while still connected -> no move needed.
+    assert_eq!(
+        crate::config::resolve_reclamped_pos_in_areas(2900, 300, 325, 325, &[primary, secondary], primary),
+        None
+    );
+    // Secondary monitor unplugged -> docks cleanly to primary bottom-right with 32px margin.
+    assert_eq!(
+        crate::config::resolve_reclamped_pos_in_areas(2900, 300, 325, 325, &[primary], primary),
+        Some((2560 - 325 - 32, 1380 - 325 - 32))
+    );
+    // Already visible on primary -> no move.
+    assert_eq!(
+        crate::config::resolve_reclamped_pos_in_areas(400, 200, 325, 325, &[primary], primary),
+        None
+    );
+}
+
+#[test]
+fn drag_reanchor_preserves_normalized_proportion_across_dpi_changes() {
+    let mut d = crate::drag::DragState::default();
+    let t0 = Instant::now();
+    // Window at (1000, 200), size 325x325 (125% DPI), grabbed at 75% width / 25% height.
+    let start_cursor = (1000 + (0.75 * 325.0f32).round() as i32, 200 + (0.25 * 325.0f32).round() as i32);
+    d.on_left_down_at(start_cursor, (1000, 200), t0);
+    // Dragged onto a 100% monitor (260x260) while cursor sits at (2600, 400).
+    let cur = (2600, 400);
+    let (nx, ny) = d.reanchor_for_resize(325, 260, cur).expect("reanchor");
+    let fx = (cur.0 - nx) as f32 / 260.0;
+    let fy = (cur.1 - ny) as f32 / 260.0;
+    assert!((fx - 0.75).abs() < 0.01, "expected fx~0.75, got {fx:.3}");
+    assert!((fy - 0.25).abs() < 0.01, "expected fy~0.25, got {fy:.3}");
+
+    // Dragged back onto 150% monitor (390x390).
+    let cur2 = (2500, 450);
+    let (nx2, ny2) = d.reanchor_for_resize(260, 390, cur2).expect("reanchor back");
+    let fx2 = (cur2.0 - nx2) as f32 / 390.0;
+    let fy2 = (cur2.1 - ny2) as f32 / 390.0;
+    assert!((fx2 - 0.75).abs() < 0.01, "expected fx2~0.75, got {fx2:.3}");
+    assert!((fy2 - 0.25).abs() < 0.01, "expected fy2~0.25, got {fy2:.3}");
+}
+
+#[test]
+fn adaptive_tray_icon_is_straight_bgra_contrasted_and_centered() {
+    for sz in [16u32, 20, 24, 32] {
+        let dark_tb = crate::tray_icon::render_tray_icon_straight_bgra(sz, false);
+        let light_tb = crate::tray_icon::render_tray_icon_straight_bgra(sz, true);
+        assert_eq!(dark_tb.len(), (sz * sz * 4) as usize);
+        assert_eq!(light_tb.len(), (sz * sz * 4) as usize);
+        // Corners must be fully transparent.
+        assert_eq!(dark_tb[3], 0);
+        assert_eq!(light_tb[3], 0);
+        // Straight (non-premultiplied) alpha invariant: bright AA rim pixels must retain high RGB > alpha.
+        let mut saw_straight = false;
+        for px in dark_tb.chunks_exact(4) {
+            let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
+            if a > 8 && a < 200 && (r > a || g > a || b > a) {
+                saw_straight = true;
+                break;
+            }
+        }
+        assert!(saw_straight, "size {sz} appears premultiplied instead of straight BGRA");
+    }
+    // At 20x20, outer rim on dark taskbar must be significantly brighter than on light taskbar.
+    let d20 = crate::tray_icon::render_tray_icon_straight_bgra(20, false);
+    let l20 = crate::tray_icon::render_tray_icon_straight_bgra(20, true);
+    let rim_idx = (1 * 20 + 10) * 4;
+    let d_luma = (d20[rim_idx] as u32 + d20[rim_idx + 1] as u32 + d20[rim_idx + 2] as u32) / 3;
+    let l_luma = (l20[rim_idx] as u32 + l20[rim_idx + 1] as u32 + l20[rim_idx + 2] as u32) / 3;
+    assert!(d_luma > l_luma + 60, "expected bright rim on dark taskbar ({d_luma}) vs light ({l_luma})");
+    // Centered 2x2 spindle dot at (9..=10, 9..=10) must be bright & symmetric.
+    for &(px, py) in &[(9usize, 9usize), (10, 9), (9, 10), (10, 10)] {
+        let i = (py * 20 + px) * 4;
+        assert_eq!(d20[i + 3], 255);
+        assert!(d20[i + 2] >= 220 && d20[i + 1] >= 220 && d20[i] >= 220, "spindle ({px},{py}) not bright silver");
+    }
+}
+
+#[test]
+fn power_suspend_gates_animation_even_while_playing() {
+    use crate::app_commands::should_animate;
+    // Active playback/transitions animate normally when awake.
+    assert!(should_animate(false, true, true, true, false));
+    assert!(should_animate(false, false, false, true, false));
+    assert!(should_animate(false, false, true, false, false));
+    assert!(should_animate(false, false, true, true, true));
+    assert!(!should_animate(false, false, true, true, false));
+    // Suspended MUST return false even if playing, unsettled, or sloshing Liquid.
+    assert!(!should_animate(true, true, false, false, true));
+}

@@ -165,6 +165,33 @@ impl DragState {
         }
     }
 
+    /// Proportionally re-anchors an active drag when a mixed-DPI `ScaleFactorChanged` resizes
+    /// the widget window beneath the cursor, preventing the vinyl from jumping away from the mouse.
+    pub fn reanchor_for_resize(
+        &mut self,
+        old_phys: u32,
+        new_phys: u32,
+        cursor: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let (sx, sy) = self.press_cursor?;
+        if old_phys == 0 || new_phys == 0 || old_phys == new_phys {
+            return None;
+        }
+        let cur_x = self.win_origin.0 + (cursor.0 - sx);
+        let cur_y = self.win_origin.1 + (cursor.1 - sy);
+        let fx = ((cursor.0 - cur_x) as f32 / old_phys as f32).clamp(0.0, 1.0);
+        let fy = ((cursor.1 - cur_y) as f32 / old_phys as f32).clamp(0.0, 1.0);
+        let new_x = cursor.0 - (fx * new_phys as f32).round() as i32;
+        let new_y = cursor.1 - (fy * new_phys as f32).round() as i32;
+        self.press_cursor = Some(cursor);
+        self.win_origin = (new_x, new_y);
+        self.last_pos = cursor;
+        if self.active {
+            self.moved_pos = Some((new_x, new_y));
+        }
+        Some((new_x, new_y))
+    }
+
     /// Normal LeftUp path: winit already releases capture in `WM_LBUTTONUP`, so do not double-release.
     /// Suppresses ghost click & duplicate `widget.json` save if a cancel path already ended this drag.
     pub fn on_left_up(&mut self) -> DragEnd {

@@ -16,6 +16,7 @@ declare global {
       finish?: VinylFinish;
       plinth?: string;
       speedPreset?: VisualSpeedPreset;
+      hosted?: boolean;
     };
     chrome?: {
       webview?: {
@@ -77,6 +78,8 @@ const DEFAULT_PREFS: StudioPrefs = {
 };
 
 const isBench = new URLSearchParams(window.location.search).has('bench');
+const isHostedStudio = Boolean(window.__VINYL_WIDGET_INIT__?.hosted);
+let hostedMuted = isHostedStudio;
 if (isBench) {
   document.body.classList.add('bench-mode');
 }
@@ -288,7 +291,9 @@ function selectAlbum(album: DemoAlbum, applyFinish = true, crossfade = true, not
   trackArtist.textContent = album.artist;
   catalogMeta.textContent = customTrackLabel
     ? `${album.catalog} · ${customTrackLabel}`
-    : `${album.catalog} · Built-in Rhodes Loop`;
+    : hostedMuted
+      ? `${album.catalog} · Appearance Preview · Muted`
+      : `${album.catalog} · Built-in Rhodes Loop`;
 
   albumGroup.querySelectorAll('.album-chip').forEach((btn) => {
     btn.classList.toggle('active', (btn as HTMLElement).dataset.id === album.id);
@@ -436,8 +441,16 @@ function setSliderFill(el: HTMLInputElement, value: number): void {
 volumeRange.addEventListener('input', () => {
   const v = parseFloat(volumeRange.value);
   prefs.volume = v;
-  volumeVal.textContent = `${Math.round(v * 100)}%`;
+  volumeVal.textContent = isHostedStudio && v <= 0 ? 'Muted' : `${Math.round(v * 100)}%`;
   setSliderFill(volumeRange, v);
+  if (hostedMuted && v > 0) {
+    hostedMuted = false;
+    turntable.setAudioMuted(false);
+    if (!customTrackLabel) {
+      const a = DEMO_ALBUMS[activeAlbumIndex] ?? DEMO_ALBUMS[3];
+      catalogMeta.textContent = `${a.catalog} · Built-in Rhodes Loop`;
+    }
+  }
   turntable.setVolume(v);
   savePrefs();
 });
@@ -545,6 +558,17 @@ async function handleFiles(files: FileList | null): Promise<void> {
       applyPaletteUi(palette);
       trackTitle.textContent = file.name.replace(/\.[^.]+$/, '');
     } else if (file.type.startsWith('audio/')) {
+      if (hostedMuted) {
+        hostedMuted = false;
+        turntable.setAudioMuted(false);
+        if (prefs.volume <= 0) {
+          prefs.volume = 0.85;
+          volumeRange.value = '0.85';
+          volumeVal.textContent = '85%';
+          setSliderFill(volumeRange, 0.85);
+          turntable.setVolume(0.85);
+        }
+      }
       const info = await turntable.audio.loadAudioFile(file);
       customTrackLabel = `${info.name} (${info.durationSec.toFixed(0)}s)`;
       catalogMeta.textContent = customTrackLabel;
@@ -651,10 +675,18 @@ if (!isBench) {
   resizeCanvas();
   window.addEventListener('resize', resizeCanvas);
 
-  volumeRange.value = String(prefs.volume);
-  volumeVal.textContent = `${Math.round(prefs.volume * 100)}%`;
-  setSliderFill(volumeRange, prefs.volume);
-  turntable.setVolume(prefs.volume);
+  if (hostedMuted) {
+    turntable.setAudioMuted(true);
+    turntable.setVolume(0);
+    volumeRange.value = '0';
+    volumeVal.textContent = 'Muted';
+    setSliderFill(volumeRange, 0);
+  } else {
+    volumeRange.value = String(prefs.volume);
+    volumeVal.textContent = `${Math.round(prefs.volume * 100)}%`;
+    setSliderFill(volumeRange, prefs.volume);
+    turntable.setVolume(prefs.volume);
+  }
 
   crackleRange.value = String(prefs.crackle);
   crackleVal.textContent = `${Math.round(prefs.crackle * 100)}%`;

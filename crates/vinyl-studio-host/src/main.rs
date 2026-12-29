@@ -34,7 +34,7 @@ use windows::Win32::System::Console::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::HiDpi::{
-    GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
+    GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -197,36 +197,18 @@ fn resolve_user_data_dir() -> PathBuf {
     base.join("VinylStudio").join("StudioWebView2")
 }
 
-fn create_vinyl_hicon() -> HICON {
-    let sz = 16usize;
-    let mut color = vec![0u8; sz * sz * 4]; // BGRA
-    let mut mask = vec![0u8; sz * sz / 8];
-    for y in 0..sz {
-        for x in 0..sz {
-            let dx = x as f32 - 7.5;
-            let dy = y as f32 - 7.5;
-            let r = dx.hypot(dy);
-            let i = (y * sz + x) * 4;
-            if r <= 7.2 {
-                if r <= 2.3 {
-                    color[i] = 96;
-                    color[i + 1] = 174;
-                    color[i + 2] = 240;
-                    color[i + 3] = 255;
-                } else {
-                    color[i] = 36;
-                    color[i + 1] = 34;
-                    color[i + 2] = 32;
-                    color[i + 3] = 255;
-                }
-            } else {
-                mask[y * (sz / 8) + x / 8] |= 1 << (7 - (x % 8));
-            }
-        }
-    }
+fn load_embedded_icons(hinst: HINSTANCE, dpi: u32) -> (HICON, HICON) {
     unsafe {
-        CreateIcon(None, sz as i32, sz as i32, 1, 32, mask.as_ptr(), color.as_ptr())
-            .unwrap_or_default()
+        let sm_sz = GetSystemMetricsForDpi(SM_CXSMICON, dpi).clamp(16, 64);
+        let bg_sz = GetSystemMetricsForDpi(SM_CXICON, dpi).clamp(32, 128);
+        let res_id = PCWSTR(1usize as *const u16);
+        let small = LoadImageW(Some(hinst), res_id, IMAGE_ICON, sm_sz, sm_sz, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+        let big = LoadImageW(Some(hinst), res_id, IMAGE_ICON, bg_sz, bg_sz, LR_DEFAULTCOLOR)
+            .map(|h| HICON(h.0))
+            .unwrap_or_default();
+        (small, big)
     }
 }
 
@@ -483,19 +465,20 @@ fn main() {
     let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
     let class_w = HSTRING::from(STUDIO_WND_CLASS);
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(0x0016100E)) }; // Studio Dark #0E1016
-    let hicon = create_vinyl_hicon();
+    let dpi_u = unsafe { GetDpiForSystem() }.max(96);
+    let (hicon_sm, hicon_bg) = load_embedded_icons(hinst.into(), dpi_u);
 
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wnd_proc),
         hInstance: hinst.into(),
-        hIcon: hicon,
+        hIcon: hicon_bg,
         hbrBackground: bg_brush,
         lpszClassName: PCWSTR(class_w.as_ptr()),
         ..Default::default()
     };
     unsafe { RegisterClassW(&wc) };
 
-    let dpi = unsafe { GetDpiForSystem() }.max(96) as f32;
+    let dpi = dpi_u as f32;
     let scale = dpi / 96.0;
     let mon = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
     let mut mi = MONITORINFO {
@@ -518,7 +501,7 @@ fn main() {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             PCWSTR(class_w.as_ptr()),
-            w!("Vinyl Studio"),
+            w!("Vinyl Studio — Appearance"),
             WS_OVERLAPPEDWINDOW,
             win_x,
             win_y,
@@ -547,8 +530,12 @@ fn main() {
             &dark as *const i32 as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(hicon.0 as isize)));
-        let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(hicon.0 as isize)));
+        if !hicon_sm.is_invalid() {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(hicon_sm.0 as isize)));
+        }
+        if !hicon_bg.is_invalid() {
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(hicon_bg.0 as isize)));
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = UpdateWindow(hwnd);
     }
@@ -705,6 +692,7 @@ fn main() {
         "finish": init_fields.finish,
         "plinth": init_fields.plinth,
         "speedPreset": init_fields.speed_preset,
+        "hosted": true,
     })
     .to_string();
     let init_js = HSTRING::from(format!("window.__VINYL_WIDGET_INIT__ = {init_json};"));
@@ -747,8 +735,11 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if !hicon.is_invalid() {
-            let _ = DestroyIcon(hicon);
+        if !hicon_sm.is_invalid() {
+            let _ = DestroyIcon(hicon_sm);
+        }
+        if !hicon_bg.is_invalid() {
+            let _ = DestroyIcon(hicon_bg);
         }
         CoUninitialize();
     }

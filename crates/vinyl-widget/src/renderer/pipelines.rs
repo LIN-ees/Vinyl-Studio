@@ -1,7 +1,77 @@
 //! Bind group layout and render pipeline constructors kept separate from frame orchestration.
 
+use std::sync::Arc;
+use std::time::Instant;
+
+use winit::window::Window;
+
 use crate::config::FinishKind;
 use crate::shaders::{bake_wgsl, blit_mip_wgsl, disc_wgsl, plinth_wgsl, shadow_wgsl, tonearm_wgsl};
+
+pub(crate) struct WindowedSurfaceInit {
+    pub surface: wgpu::Surface<'static>,
+    pub adapter: wgpu::Adapter,
+    pub format: wgpu::TextureFormat,
+    pub alpha_mode: wgpu::CompositeAlphaMode,
+    pub adapter_ms: f64,
+}
+
+/// Initializes a DX12 DirectComposition surface and validates `PreMultiplied` alpha + non-sRGB
+/// format without panicking (returns clear errors for RDP / software-only / unsupported GPUs).
+pub(crate) fn init_windowed_surface(window: Arc<Window>) -> Result<WindowedSurfaceInit, String> {
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        backend_options: wgpu::BackendOptions {
+            dx12: wgpu::Dx12BackendOptions {
+                presentation_system: wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let surface = instance
+        .create_surface(window)
+        .map_err(|e| format!("Failed to create DX12 DirectComposition surface: {e}"))?;
+    let t_adp = Instant::now();
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: Some(&surface),
+        force_fallback_adapter: false,
+    }))
+    .map_err(|e| format!("No compatible DirectX 12 graphics adapter found: {e}"))?;
+    let adapter_ms = t_adp.elapsed().as_secs_f64() * 1000.0;
+
+    let caps = surface.get_capabilities(&adapter);
+    let alpha_mode = if caps
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+    {
+        wgpu::CompositeAlphaMode::PreMultiplied
+    } else {
+        return Err(format!(
+            "DirectComposition PreMultiplied alpha is not supported (available: {:?})",
+            caps.alpha_modes
+        ));
+    };
+    let format = caps
+        .formats
+        .iter()
+        .copied()
+        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+        .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
+        .ok_or_else(|| format!("No non-sRGB DX12 surface format available ({:?})", caps.formats))?;
+    if format.is_srgb() {
+        return Err(format!("Surface format must be non-sRGB, got {format:?}"));
+    }
+    Ok(WindowedSurfaceInit {
+        surface,
+        adapter,
+        format,
+        alpha_mode,
+        adapter_ms,
+    })
+}
 
 fn pos2_layout() -> [wgpu::VertexBufferLayout<'static>; 1] {
     [wgpu::VertexBufferLayout {

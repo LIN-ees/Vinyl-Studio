@@ -23,9 +23,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use crate::hud_layout::{compact_source_name, format_timecode};
-pub use crate::hud_layout::{
-    hit_test_hud_button, hud_btn_centers, hud_vertical_layout, HudButton,
-};
+pub use crate::hud_layout::{hud_btn_centers, hud_vertical_layout, HudButton};
+#[cfg(test)]
+pub use crate::hud_layout::hit_test_hud_button;
 use crate::palette::{curate_hud_accent_rgb, DARK_AMBER_RGB, LIGHT_AMBER_RGB};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{

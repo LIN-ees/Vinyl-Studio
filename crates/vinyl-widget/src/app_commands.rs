@@ -25,6 +25,19 @@ use crate::win32_shell::{
 };
 use crate::WidgetApp;
 
+pub(crate) fn should_animate(
+    suspended: bool,
+    playing: bool,
+    motor_settled: bool,
+    arm_settled: bool,
+    liquid_busy: bool,
+) -> bool {
+    if suspended {
+        return false;
+    }
+    playing || !motor_settled || !arm_settled || liquid_busy
+}
+
 impl WidgetApp {
     pub(crate) fn is_effectively_playing(&self) -> bool {
         if self.cli.bench_mode {
@@ -37,7 +50,7 @@ impl WidgetApp {
         }
     }
 
-    pub(crate) fn sync_shell_state(&self) {
+    pub(crate) fn sync_shell_state(&mut self) {
         let locked = self.cfg.click_through_locked;
         set_hit_test_state(
             self.tonearm.display_angle(self.motor.theta),
@@ -64,7 +77,7 @@ impl WidgetApp {
             ignored_sources: self.cfg.ignored_sources.clone(),
             sessions: self.sessions.clone(),
         });
-        if let Some(ref tray) = self.tray {
+        if let Some(ref mut tray) = self.tray {
             let prefix = if locked { "[Locked] " } else { "" };
             let tip = if self.smtc_state.has_session && !self.smtc_state.title.is_empty() {
                 if self.smtc_state.artist.is_empty() {
@@ -280,13 +293,19 @@ impl WidgetApp {
     }
 
     pub(crate) fn is_animating(&self) -> bool {
+        if self.system_suspended {
+            return false;
+        }
         if self.cli.bench_mode {
             return self.bench.is_spinning();
         }
         let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
-        self.is_effectively_playing()
-            || !self.motor.is_settled()
-            || !self.tonearm.is_settled()
-            || liquid_busy
+        should_animate(
+            self.system_suspended,
+            self.is_effectively_playing(),
+            self.motor.is_settled(),
+            self.tonearm.is_settled(),
+            liquid_busy,
+        )
     }
 }

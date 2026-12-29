@@ -25,7 +25,7 @@ use geometry::{build_disc_mesh, build_shadow_annulus};
 use pipelines::{
     compile_disc_pipeline, create_bake_pipeline, create_blit_mip_pipeline, create_disc_bgl,
     create_plinth_pipeline, create_shadow_pipeline, create_tonearm_pipeline,
-    create_uniform_only_layout,
+    create_uniform_only_layout, init_windowed_surface,
 };
 
 #[cfg(test)]
@@ -135,66 +135,22 @@ impl VinylRenderer {
         initial_cover_size: u32,
         initial_cover_rgba: &[u8],
         initial_palette: VinylPalette,
-    ) -> Self {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::DX12,
-            backend_options: wgpu::BackendOptions {
-                dx12: wgpu::Dx12BackendOptions {
-                    presentation_system: wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        let surface = instance.create_surface(window).expect("create_surface");
-
-        let t_adp = Instant::now();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-        }))
-        .expect("request_adapter");
-        let adapter_ms = t_adp.elapsed().as_secs_f64() * 1000.0;
-
-        let caps = surface.get_capabilities(&adapter);
-        let alpha_mode = if caps
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            wgpu::CompositeAlphaMode::PreMultiplied
-        } else {
-            caps.alpha_modes[0]
-        };
-        let target_format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
-            .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
-            .expect("non-sRGB DX12 surface format");
-        assert!(!target_format.is_srgb(), "surface format must be non-sRGB, got {target_format:?}");
-        assert_eq!(
-            alpha_mode,
-            wgpu::CompositeAlphaMode::PreMultiplied,
-            "DirectComposition requires PreMultiplied alpha, got {alpha_mode:?}"
-        );
-
+    ) -> Result<Self, String> {
+        let init = init_windowed_surface(window)?;
         let mut r = Self::init_core(
-            adapter,
-            Some(surface),
-            target_format,
-            Some((phys_w.max(1), phys_h.max(1), alpha_mode)),
+            init.adapter,
+            Some(init.surface),
+            init.format,
+            Some((phys_w.max(1), phys_h.max(1), init.alpha_mode)),
             initial_finish,
             initial_plinth,
             initial_cover_size,
             initial_cover_rgba,
             initial_palette,
-            adapter_ms,
-        );
+            init.adapter_ms,
+        )?;
         r.update_obb(r.uniforms.arm_angle, r.uniforms.lift_height);
-        r
+        Ok(r)
     }
 
     pub fn new_headless(
@@ -227,6 +183,7 @@ impl VinylRenderer {
             initial_palette,
             adapter_ms,
         )
+        .expect("headless renderer init")
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -241,7 +198,7 @@ impl VinylRenderer {
         initial_cover_rgba: &[u8],
         initial_palette: VinylPalette,
         adapter_ms: f64,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let adapter_name = adapter.get_info().name;
         let t_dev = Instant::now();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -249,7 +206,7 @@ impl VinylRenderer {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
-        .expect("request_device");
+        .map_err(|e| format!("Failed to initialize DirectX 12 device ({adapter_name}): {e}"))?;
         let device_ms = t_dev.elapsed().as_secs_f64() * 1000.0;
 
         let config = if let (Some(ref s), Some((w, h, alpha_mode))) = (&surface, surf_cfg) {
@@ -480,7 +437,7 @@ impl VinylRenderer {
         let t_bake = Instant::now();
         this.bake_static();
         this.timing.bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
-        this
+        Ok(this)
     }
 
     fn make_bake_bg(
@@ -761,6 +718,10 @@ impl VinylRenderer {
                 if let Some(ref c) = self.config {
                     surface.configure(&self.device, c);
                 }
+                return false;
+            }
+            Err(wgpu::SurfaceError::OutOfMemory) => {
+                crate::bench_runner::emit("RENDER_ERR surface=OutOfMemory");
                 return false;
             }
             Err(_) => return false,

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { VinylAudioEngine } from '../src/audio/engine.ts';
 import { extractVinylPalette, oklabToRgb, rgbToOklab } from '../src/color/oklab.ts';
 import { shouldSkipFrame } from '../src/controller.ts';
 import { VirtualGravity } from '../src/physics/gravity.ts';
@@ -217,4 +218,30 @@ test('shouldSkipFrame caps high60 (~60fps) and balanced30 (~30fps) on 240Hz disp
   assert.ok(s60.dtSumSec >= 0.95 && s60.dtSumSec <= 1.05, `high60 dtSum=${s60.dtSumSec}`);
   assert.ok(s30.dtSumSec >= 0.95 && s30.dtSumSec <= 1.05, `balanced30 dtSum=${s30.dtSumSec}`);
   assert.equal(shouldSkipFrame('eco_css', 2000, 0), true);
+});
+
+test('VinylAudioEngine never instantiates AudioContext when muted/uninitialized', () => {
+  const prev = (globalThis as Record<string, unknown>).AudioContext;
+  let constructed = 0;
+  (globalThis as Record<string, unknown>).AudioContext = class {
+    constructor() {
+      constructed++;
+    }
+  };
+  try {
+    const engine = new VinylAudioEngine();
+    engine.setVolume(0);
+    engine.setCrackle(0.38, false);
+    engine.setVelocity(1.0);
+    engine.setNeedleDown(true);
+    engine.seek(0.25);
+    assert.equal(constructed, 0, 'AudioContext must not be instantiated before explicit unmute/init');
+    engine.dispose();
+  } finally {
+    if (prev === undefined) {
+      delete (globalThis as Record<string, unknown>).AudioContext;
+    } else {
+      (globalThis as Record<string, unknown>).AudioContext = prev;
+    }
+  }
 });

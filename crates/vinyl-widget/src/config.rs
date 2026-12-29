@@ -278,35 +278,75 @@ fn work_areas() -> Vec<MonRect> {
     list
 }
 
-/// Resolve widget top-left physical position:
-/// - Keep saved `(x, y)` only if window center sits inside an active monitor work area.
-/// - Otherwise dock cleanly at primary monitor bottom-right with a 32px margin.
-pub fn resolve_window_pos(cfg: &WidgetConfig, phys_w: i32, phys_h: i32) -> (i32, i32) {
-    let areas = work_areas();
-    if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
-        let cx = x + phys_w / 2;
-        let cy = y + phys_h / 2;
-        let inside = areas.iter().any(|m| {
-            cx >= m.work.left && cx <= m.work.right && cy >= m.work.top && cy <= m.work.bottom
-        });
-        if inside {
-            return (x, y);
-        }
+/// Pure check whether a window rectangle's center sits inside any active monitor work area.
+pub fn is_rect_center_in_areas(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    areas: &[(i32, i32, i32, i32)],
+) -> bool {
+    let cx = x + w / 2;
+    let cy = y + h / 2;
+    areas
+        .iter()
+        .any(|&(l, t, r, b)| cx >= l && cx <= r && cy >= t && cy <= b)
+}
+
+/// Returns `Some((nx, ny))` docked to primary bottom-right (32px margin) if the window center
+/// falls outside all active monitor work areas; returns `None` if already visible.
+pub fn resolve_reclamped_pos_in_areas(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    areas: &[(i32, i32, i32, i32)],
+    primary: (i32, i32, i32, i32),
+) -> Option<(i32, i32)> {
+    if is_rect_center_in_areas(x, y, w, h, areas) {
+        return None;
     }
+    let margin = 32;
+    Some((
+        (primary.2 - w - margin).max(primary.0),
+        (primary.3 - h - margin).max(primary.1),
+    ))
+}
+
+fn active_areas_tuple() -> (Vec<(i32, i32, i32, i32)>, (i32, i32, i32, i32)) {
+    let areas = work_areas();
+    let tuples: Vec<(i32, i32, i32, i32)> = areas
+        .iter()
+        .map(|m| (m.work.left, m.work.top, m.work.right, m.work.bottom))
+        .collect();
     let primary = areas
         .iter()
         .find(|m| m.primary)
         .or_else(|| areas.first())
-        .map(|m| m.work)
-        .unwrap_or(RECT {
-            left: 0,
-            top: 0,
-            right: 1920,
-            bottom: 1080,
-        });
+        .map(|m| (m.work.left, m.work.top, m.work.right, m.work.bottom))
+        .unwrap_or((0, 0, 1920, 1080));
+    (tuples, primary)
+}
+
+/// Re-clamps an existing window rectangle back onto the primary monitor if unplugged/off-screen.
+pub fn reclamp_window_rect(x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)> {
+    let (tuples, primary) = active_areas_tuple();
+    resolve_reclamped_pos_in_areas(x, y, w, h, &tuples, primary)
+}
+
+/// Resolve widget top-left physical position:
+/// - Keep saved `(x, y)` only if window center sits inside an active monitor work area.
+/// - Otherwise dock cleanly at primary monitor bottom-right with a 32px margin.
+pub fn resolve_window_pos(cfg: &WidgetConfig, phys_w: i32, phys_h: i32) -> (i32, i32) {
+    let (tuples, primary) = active_areas_tuple();
+    if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
+        if is_rect_center_in_areas(x, y, phys_w, phys_h, &tuples) {
+            return (x, y);
+        }
+    }
     let margin = 32;
     (
-        (primary.right - phys_w - margin).max(primary.left),
-        (primary.bottom - phys_h - margin).max(primary.top),
+        (primary.2 - phys_w - margin).max(primary.0),
+        (primary.3 - phys_h - margin).max(primary.1),
     )
 }
