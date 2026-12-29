@@ -8,6 +8,36 @@ use crate::media_source::friendly_source_name;
 use crate::physics::{PLATTER_OUTER, PLINTH_HALF};
 use crate::smtc::SmtcSnapshot;
 
+pub const HUD_PILL_MIN_W: f32 = 220.0;
+pub const HUD_PILL_MAX_W: f32 = 300.0;
+
+/// Responsive HUD pill width:
+/// - Plinth: flush-aligned to plinth visual width `clamp(w * 0.845, 220, 300)` (`260px` -> exact `220 DIP`).
+/// - Naked: S-size (`<= 200 DIP`) uses compact `220 DIP`; M/L (`> 200 DIP`) uses `clamp(w * 0.92, 240, 300)`
+///   so default `260px` naked keeps generous `240 DIP` typography while L-size (`360px`) scales to `300 DIP`.
+pub fn compute_hud_pill_width_dip(widget_w_dip: f32, has_plinth: bool) -> f32 {
+    if has_plinth {
+        (widget_w_dip * PLINTH_HALF).round().clamp(HUD_PILL_MIN_W, HUD_PILL_MAX_W)
+    } else if widget_w_dip <= 200.0 {
+        HUD_PILL_MIN_W
+    } else {
+        (widget_w_dip * 0.92).round().clamp(240.0, HUD_PILL_MAX_W)
+    }
+}
+
+/// Shortens verbose player labels inside compact `<= 225 DIP` pills so artist names keep breathing room.
+pub fn compact_source_name(friendly: &str) -> &str {
+    match friendly {
+        "NetEase Music" => "NetEase",
+        "QQ Music" => "QQ",
+        "Apple Music" => "Apple",
+        "YouTube Music" => "YT Music",
+        "KuGou Music" => "KuGou",
+        "KuWo Music" => "KuWo",
+        other => other,
+    }
+}
+
 pub fn build_hud_data(
     smtc: &SmtcSnapshot,
     local_playing: bool,
@@ -16,16 +46,13 @@ pub fn build_hud_data(
 ) -> HudRenderData {
     if smtc.has_session {
         let src = friendly_source_name(&smtc.app_id);
-        let artist = smtc.artist.trim();
-        let subtitle = if artist.is_empty() {
-            src
-        } else {
-            format!("{artist} · {src}")
-        };
+        let artist = smtc.artist.trim().to_string();
         let progress = (smtc.end_sec > 0.0).then_some(smtc.progress);
         HudRenderData {
             title: if smtc.title.is_empty() { "Untitled".to_string() } else { smtc.title.clone() },
-            subtitle,
+            artist,
+            source: src,
+            pill_w: HUD_PILL_W,
             has_session: true,
             is_playing: smtc.is_playing,
             can_toggle: smtc.can_toggle,
@@ -40,12 +67,9 @@ pub fn build_hud_data(
     } else {
         HudRenderData {
             title: "Vinyl Studio".to_string(),
-            subtitle: if local_playing {
-                "Visual Spin · No active player"
-            } else {
-                "Ready · No active player"
-            }
-            .to_string(),
+            artist: if local_playing { "Visual Spin" } else { "Ready" }.to_string(),
+            source: "No active player".to_string(),
+            pill_w: HUD_PILL_W,
             has_session: false,
             is_playing: local_playing,
             can_toggle: true,
@@ -70,6 +94,7 @@ pub struct HudPlacement {
     pub pill_top: i32,
     pub pill_right: i32,
     pub pill_bottom: i32,
+    pub pill_w_dip: u32,
     pub flipped_above: bool,
 }
 
@@ -88,18 +113,25 @@ pub fn visual_bounds_rect(widget: RECT, has_plinth: bool) -> RECT {
     }
 }
 
-/// Anchors the `260×58` HUD pill body to the widget's *visual* bounding box (never counting the
-/// `22 DIP` transparent shadow padding for flip or `rcWork` clamp checks).
+/// Anchors the responsive `220..=300 × 58` HUD pill body to the widget's *visual* bounding box
+/// (never counting the `22 DIP` transparent shadow padding for flip or `rcWork` clamp checks).
 pub fn compute_hud_placement(widget: RECT, work: RECT, dpi: u32, has_plinth: bool) -> HudPlacement {
     let scale = dpi.max(96) as f32 / 96.0;
-    let pill_w = (HUD_PILL_W * scale).round() as i32;
+    let widget_w_dip = (widget.right - widget.left) as f32 / scale;
+    let pill_w_dip = compute_hud_pill_width_dip(widget_w_dip, has_plinth);
+    let pill_w = (pill_w_dip * scale).round() as i32;
     let pill_h = (HUD_PILL_H * scale).round() as i32;
     let pad = (HUD_SHADOW_PAD * scale).round() as i32;
     let gap = ((if has_plinth { 11.0 } else { 13.0 }) * scale).round() as i32;
     let margin = (12.0 * scale).round() as i32;
     let vis = visual_bounds_rect(widget, has_plinth);
 
-    let center_x = (vis.left + vis.right) / 2;
+    let optical_dx = if has_plinth {
+        0
+    } else {
+        ((widget_w_dip * 0.012).round() * scale).round() as i32
+    };
+    let center_x = (vis.left + vis.right) / 2 + optical_dx;
     let min_x = work.left + margin;
     let max_x = (work.right - pill_w - margin).max(min_x);
     let pill_left = (center_x - pill_w / 2).clamp(min_x, max_x);
@@ -120,6 +152,7 @@ pub fn compute_hud_placement(widget: RECT, work: RECT, dpi: u32, has_plinth: boo
         pill_top,
         pill_right: pill_left + pill_w,
         pill_bottom: pill_top + pill_h,
+        pill_w_dip: pill_w_dip.round() as u32,
         flipped_above,
     }
 }

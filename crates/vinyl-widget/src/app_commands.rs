@@ -156,7 +156,10 @@ impl WidgetApp {
             return;
         }
         if let Some(ref mut h) = self.hud {
-            h.hide_immediately();
+            if h.is_visible() || self.resize_hud_resume.is_some() {
+                h.hide_immediately();
+                self.resize_hud_resume = Some(std::time::Instant::now() + std::time::Duration::from_millis(250));
+            }
         }
         self.cfg.size_logical = clamped;
         if let (Some(ref w), Some(hwnd)) = (&self.window, self.hwnd) {

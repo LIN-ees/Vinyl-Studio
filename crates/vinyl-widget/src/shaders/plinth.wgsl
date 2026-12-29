@@ -26,14 +26,32 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let corner_r = 0.090;
   let d = sd_round_box(p, half_ext, corner_r);
 
-  // Natural bottom-right drop shadow (max reach 0.845 + 0.028 + 0.085 = 0.958 < 1.0!)
-  let sh_off = vec2<f32>(0.018, -0.028);
-  let d_sh = sd_round_box(p - sh_off, half_ext, corner_r);
-  let sh_soft = (1.0 - smoothstep(-0.018, 0.085, d_sh)) * 0.44;
-  let d_cnt = sd_round_box(p - vec2<f32>(0.005, -0.008), half_ext, corner_r);
-  let sh_cnt = (1.0 - smoothstep(-0.008, 0.022, d_cnt)) * 0.24;
-  let sh_a = clamp(max(sh_soft, sh_cnt), 0.0, 0.56);
-  var acc = vec4<f32>(0.0, 0.0, 0.0, sh_a);
+  // Analytical 10:30 Gaussian CDF shadow matching HUD (max reach 0.845+0.032-0.012+0.088 = 0.953 < 1.0).
+  // At HUD top border (11 DIP = 0.085 NDC below 0.845), residual alpha is < 1/255.
+  let sh_off = vec2<f32>(0.020, -0.032);
+  let sh_shrink = 0.012;
+  let sh_sigma = 0.030;
+  let sh_max_r = 0.088;
+  let sh_win_span = 0.032;
+  let d_sh = sd_round_box(p - sh_off, half_ext, corner_r) + sh_shrink;
+  var sh_a = 0.0;
+  if (d_sh < sh_max_r) {
+    let wt = clamp((sh_max_r - d_sh) / sh_win_span, 0.0, 1.0);
+    let win = wt * wt * (3.0 - 2.0 * wt);
+    let x = d_sh / sh_sigma;
+    let cdf = 0.5 * (1.0 - tanh(0.79788456 * x * (1.0 + 0.044715 * x * x)));
+    let peak = select(select(0.26, 0.34, u.plinth_id == 2), 0.24, u.plinth_id == 1);
+    sh_a = clamp(peak * cdf * win, 0.0, 1.0);
+  }
+  // Dark-wallpaper-safe shadow tints (strictly <= #12141A so zero glow on dark desktops,
+  // while preserving warm-umber tendency on #EFECE6 light paper):
+  // Aluminum: rgb(18,14,10) | Walnut: rgb(16,11,8) | Smoked Acrylic: cool charcoal rgb(6,7,9)
+  let sh_col = select(
+    select(vec3<f32>(0.024, 0.027, 0.035), vec3<f32>(0.063, 0.043, 0.031), u.plinth_id == 2),
+    vec3<f32>(0.071, 0.055, 0.039),
+    u.plinth_id == 1
+  );
+  var acc = vec4<f32>(sh_col * sh_a, sh_a);
 
   if (d < 0.004) {
     let mask = 1.0 - smoothstep(-0.0028, 0.0028, d);
@@ -48,11 +66,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var body_a = 1.0;
 
     if (u.plinth_id == 1) {
-      // Matte anodized brushed Aluminum (softened top-left chamfer to avoid plastic glare)
-      let brush = 0.985 + 0.015 * sin(p.y * 420.0 + vnoise(p * vec2<f32>(18.0, 190.0)) * 2.0);
-      col = mix(vec3<f32>(0.89, 0.905, 0.925), vec3<f32>(0.73, 0.755, 0.795), diag) * brush + grain * 0.8;
-      col = col + vec3<f32>(0.98, 0.99, 1.0) * rim_mask * tl_edge * 0.14;
-      col = col * (1.0 - rim_mask * br_edge * 0.12);
+      // Matte bead-blasted anodized Aluminum (peak ~0.91, never clips to #FFFFFF)
+      let brush = 0.988 + 0.012 * sin(p.y * 420.0 + vnoise(p * vec2<f32>(18.0, 190.0)) * 2.0);
+      let rim_soft = smoothstep(-0.028, -0.002, d);
+      col = mix(vec3<f32>(0.858, 0.872, 0.892), vec3<f32>(0.728, 0.750, 0.785), diag) * brush + grain * 0.7;
+      col = col + vec3<f32>(0.96, 0.97, 0.99) * rim_soft * tl_edge * 0.065;
+      col = col * (1.0 - rim_soft * br_edge * 0.10);
     } else if (u.plinth_id == 2) {
       // Satin oiled Walnut with domain-warped vertical grain
       let w_warp = fbm4(p * vec2<f32>(5.5, 1.6));

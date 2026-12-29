@@ -31,7 +31,7 @@ use config::{
 };
 use drag::{DragEnd, DragPoll, DragState};
 use hud::HudController;
-use hud_render::{sample_preview_hud_data, sample_preview_hud_data_opts};
+use hud_render::{sample_preview_hud_data, sample_preview_hud_data_custom};
 use media_source::SessionSummary;
 use palette::VinylPalette;
 use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
@@ -133,6 +133,7 @@ pub(crate) struct WidgetApp {
     last_click: Option<(Instant, (f64, f64))>,
 
     pub(crate) bench: BenchRunner,
+    pub(crate) resize_hud_resume: Option<Instant>,
     cycle_stage: u8,
 }
 
@@ -317,13 +318,18 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         );
         if let Some(ref mode) = self.cli.hud_preview {
             let light = mode.eq_ignore_ascii_case("light");
-            let data = sample_preview_hud_data_opts(light, self.cli.hud_no_progress);
+            let data = sample_preview_hud_data_custom(
+                light,
+                self.cli.hud_no_progress,
+                self.cli.hud_long_artist,
+            );
             if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
                 emit(&format!(
-                    "HUD_STATE lazy_init={} visible={} flipped_above={} pill_rect={},{},{},{}",
+                    "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{}",
                     hud_ctrl.is_initialized(),
                     hud_ctrl.is_visible(),
                     pl.flipped_above,
+                    pl.pill_w_dip,
                     pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom
                 ));
             }
@@ -582,6 +588,33 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         }
 
         if self.drag.is_tracking() { self.poll_drag(); }
+        if let Some(resume_at) = self.resize_hud_resume {
+            if now >= resume_at {
+                self.resize_hud_resume = None;
+                if !self.cfg.click_through_locked && !self.drag.is_tracking() {
+                    if let Some(hwnd) = self.hwnd {
+                        use windows::Win32::Foundation::{POINT, RECT};
+                        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+                        let mut pt = POINT::default();
+                        let mut wr = RECT::default();
+                        let inside = unsafe {
+                            GetCursorPos(&mut pt).is_ok()
+                                && GetWindowRect(hwnd, &mut wr).is_ok()
+                                && pt.x >= wr.left
+                                && pt.x < wr.right
+                                && pt.y >= wr.top
+                                && pt.y < wr.bottom
+                        };
+                        if inside {
+                            let hud_data = self.build_hud_data();
+                            if let Some(ref mut h) = self.hud {
+                                h.on_widget_hover(hud_data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if self.is_animating() {
             if now >= self.next_frame {
                 let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
@@ -613,11 +646,17 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             }
         }
         let drag_wake = self.drag.is_tracking().then(|| now + Duration::from_millis(8));
-        match (self.is_animating(), drag_wake) {
-            (true, Some(dw)) => event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame.min(dw))),
-            (true, None) => event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame)),
-            (false, Some(dw)) => event_loop.set_control_flow(ControlFlow::WaitUntil(dw)),
-            (false, None) => event_loop.set_control_flow(ControlFlow::Wait),
+        let mut next_wake: Option<Instant> = drag_wake;
+        if self.is_animating() {
+            next_wake = Some(next_wake.map_or(self.next_frame, |w| w.min(self.next_frame)));
+        }
+        if let Some(rw) = self.resize_hud_resume {
+            next_wake = Some(next_wake.map_or(rw, |w| w.min(rw)));
+        }
+        if let Some(dl) = next_wake {
+            event_loop.set_control_flow(ControlFlow::WaitUntil(dl));
+        } else {
+            event_loop.set_control_flow(ControlFlow::Wait);
         }
     }
 }
@@ -698,6 +737,7 @@ fn main() {
         drag: DragState::default(),
         last_click: None,
         bench: BenchRunner::new(now),
+        resize_hud_resume: None,
         cycle_stage: 0,
     };
     event_loop.run_app(&mut app).expect("run_app");

@@ -58,6 +58,7 @@ pub struct CliOpts {
     pub hud_preview: Option<String>,
     pub hud_cycle_test: bool,
     pub hud_no_progress: bool,
+    pub hud_long_artist: bool,
     pub logical_size_override: Option<u32>,
     pub hud_preview_sec: u64,
 }
@@ -80,6 +81,7 @@ pub fn parse_cli() -> CliOpts {
         hud_preview: None,
         hud_cycle_test: false,
         hud_no_progress: false,
+        hud_long_artist: false,
         logical_size_override: None,
         hud_preview_sec: 4,
     };
@@ -115,6 +117,7 @@ pub fn parse_cli() -> CliOpts {
             "--hud-preview" => opts.hud_preview = it.next(),
             "--hud-cycle-test" => opts.hud_cycle_test = true,
             "--no-progress" => opts.hud_no_progress = true,
+            "--long-artist" => opts.hud_long_artist = true,
             "--logical-size" => opts.logical_size_override = it.next().and_then(|v| v.parse().ok()),
             "--preview-sec" => opts.hud_preview_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(4),
             "--plinth" => {

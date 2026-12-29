@@ -6,11 +6,12 @@
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
     D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -18,9 +19,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject, IDWriteTextFormat,
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
+    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
+use crate::hud_layout::compact_source_name;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -32,13 +34,13 @@ use windows_numerics::Vector2;
 pub const HUD_PILL_W: f32 = 260.0;
 pub const HUD_PILL_H: f32 = 58.0;
 pub const HUD_SHADOW_PAD: f32 = 22.0;
-pub const HUD_TOTAL_W: f32 = HUD_PILL_W + HUD_SHADOW_PAD * 2.0; // 304.0
 pub const HUD_TOTAL_H: f32 = HUD_PILL_H + HUD_SHADOW_PAD * 2.0; // 102.0
 pub const LIGHT_AMBER_RGB: [f32; 3] = [0.776, 0.455, 0.133]; // #c67422
 
-const BTN_PREV_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 76.0;
-const BTN_PLAY_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 47.0;
-const BTN_NEXT_CX: f32 = HUD_SHADOW_PAD + HUD_PILL_W - 18.0;
+pub fn hud_btn_centers(pill_w: f32) -> (f32, f32, f32) {
+    let pr = HUD_SHADOW_PAD + pill_w;
+    (pr - 68.0, pr - 42.0, pr - 16.0) // 26 DIP center-to-center spacing
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HudVerticalLayout {
@@ -85,7 +87,9 @@ pub enum HudButton {
 #[derive(Debug, Clone, PartialEq)]
 pub struct HudRenderData {
     pub title: String,
-    pub subtitle: String,
+    pub artist: String,
+    pub source: String,
+    pub pill_w: f32,
     pub has_session: bool,
     pub is_playing: bool,
     pub can_toggle: bool,
@@ -99,11 +103,32 @@ pub struct HudRenderData {
     pub hover_btn: Option<HudButton>,
 }
 
+impl HudRenderData {
+    #[cfg(test)]
+    pub fn formatted_subtitle(&self) -> String {
+        let src = if self.pill_w <= 225.0 {
+            compact_source_name(&self.source)
+        } else {
+            self.source.as_str()
+        };
+        let artist = self.artist.trim();
+        if artist.is_empty() {
+            src.to_string()
+        } else if src.is_empty() {
+            artist.to_string()
+        } else {
+            format!("{artist} · {src}")
+        }
+    }
+}
+
 impl Default for HudRenderData {
     fn default() -> Self {
         Self {
             title: "Vinyl Studio".to_string(),
-            subtitle: "Ready · No active player".to_string(),
+            artist: "Ready".to_string(),
+            source: "No active player".to_string(),
+            pill_w: HUD_PILL_W,
             has_session: false,
             is_playing: false,
             can_toggle: true,
@@ -120,13 +145,27 @@ impl Default for HudRenderData {
 
 #[allow(dead_code)]
 pub fn sample_preview_hud_data(light_theme: bool) -> HudRenderData {
-    sample_preview_hud_data_opts(light_theme, false)
+    sample_preview_hud_data_custom(light_theme, false, false)
 }
 
-pub fn sample_preview_hud_data_opts(light_theme: bool, no_progress: bool) -> HudRenderData {
+pub fn sample_preview_hud_data_custom(
+    light_theme: bool,
+    no_progress: bool,
+    long_artist: bool,
+) -> HudRenderData {
     HudRenderData {
-        title: "夜曲 ☾".to_string(),
-        subtitle: "周杰伦 · NetEase Music".to_string(),
+        title: if long_artist {
+            "千里之外 (Live Extended)".to_string()
+        } else {
+            "夜曲 ☾".to_string()
+        },
+        artist: if long_artist {
+            "周杰伦 / 费玉清 feat. 极长联名艺术家".to_string()
+        } else {
+            "周杰伦".to_string()
+        },
+        source: "NetEase Music".to_string(),
+        pill_w: HUD_PILL_W,
         has_session: true,
         is_playing: true,
         can_toggle: true,
@@ -150,13 +189,14 @@ pub fn composite_sdf_shadow_under(
     phys_w: u32,
     phys_h: u32,
     dpi: u32,
+    pill_w: f32,
     light_theme: bool,
 ) {
     let scale = dpi.max(96) as f32 / 96.0;
     let rad = 14.0f32;
-    let cx = HUD_SHADOW_PAD + HUD_PILL_W * 0.5;
+    let cx = HUD_SHADOW_PAD + pill_w * 0.5;
     let cy_pill = HUD_SHADOW_PAD + HUD_PILL_H * 0.5;
-    let hx = HUD_PILL_W * 0.5 - rad;
+    let hx = pill_w * 0.5 - rad;
     let hy = HUD_PILL_H * 0.5 - rad;
     let sigma = 4.6f32;
     let max_r = 16.5f32;
@@ -220,13 +260,12 @@ pub fn hit_test_hud_button(logical_x: f32, logical_y: f32, data: &HudRenderData)
     if (logical_y - btn_cy).abs() > 18.0 {
         return None;
     }
-    let mid_prev_play = (BTN_PREV_CX + BTN_PLAY_CX) * 0.5;
-    let mid_play_next = (BTN_PLAY_CX + BTN_NEXT_CX) * 0.5;
-    if logical_x >= BTN_PREV_CX - 14.5 && logical_x < mid_prev_play {
+    let pr = HUD_SHADOW_PAD + data.pill_w;
+    if logical_x >= pr - 81.0 && logical_x < pr - 55.0 {
         data.can_prev.then_some(HudButton::Prev)
-    } else if logical_x >= mid_prev_play && logical_x < mid_play_next {
+    } else if logical_x >= pr - 55.0 && logical_x < pr - 29.0 {
         data.can_toggle.then_some(HudButton::PlayPause)
-    } else if logical_x >= mid_play_next && logical_x <= BTN_NEXT_CX + 14.5 {
+    } else if logical_x >= pr - 29.0 && logical_x <= pr - 3.0 {
         data.can_next.then_some(HudButton::Next)
     } else {
         None
@@ -247,7 +286,7 @@ fn v2(x: f32, y: f32) -> Vector2 {
 
 pub struct HudRenderer {
     d2d: ID2D1Factory,
-    _dwrite: IDWriteFactory,
+    dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
     fmt_title: IDWriteTextFormat,
     fmt_sub: IDWriteTextFormat,
@@ -312,7 +351,7 @@ impl HudRenderer {
 
             Ok(Self {
                 d2d,
-                _dwrite: dwrite,
+                dwrite,
                 wic,
                 fmt_title,
                 fmt_sub,
@@ -335,11 +374,12 @@ impl HudRenderer {
         }
     }
 
-    /// Renders the pill + soft drop shadow into a premultiplied BGRA byte buffer (`32bppPBGRA`).
+    /// Renders the responsive pill + soft drop shadow into a premultiplied BGRA byte buffer (`32bppPBGRA`).
     pub fn render_pbgra(&self, dpi: u32, data: &HudRenderData) -> Result<(u32, u32, Vec<u8>), String> {
         let dpi_clamped = dpi.max(96);
         let scale = dpi_clamped as f32 / 96.0;
-        let phys_w = (HUD_TOTAL_W * scale).round() as u32;
+        let pill_w = data.pill_w.clamp(220.0, 300.0);
+        let phys_w = ((pill_w + HUD_SHADOW_PAD * 2.0) * scale).round() as u32;
         let phys_h = (HUD_TOTAL_H * scale).round() as u32;
 
         unsafe {
@@ -376,16 +416,17 @@ impl HudRenderer {
 
             let pl = HUD_SHADOW_PAD;
             let pt = HUD_SHADOW_PAD;
-            let pr = HUD_SHADOW_PAD + HUD_PILL_W;
+            let pr = HUD_SHADOW_PAD + pill_w;
             let pb = HUD_SHADOW_PAD + HUD_PILL_H;
             let rad = 14.0;
 
             // High-opacity matte pill surface (honest finish without fake Backdrop blur).
-            let (bg, border, top_hi, fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
+            let (bg, border, hi_peak, hi_mid, fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
                 (
                     color(0.980, 0.973, 0.961, 0.95), // #FAF8F5 @ 95%
                     color(0.149, 0.125, 0.094, 0.10),
-                    color(1.0, 1.0, 1.0, 0.78),
+                    color(1.0, 1.0, 1.0, 0.84),
+                    color(1.0, 1.0, 1.0, 0.24),
                     color(0.110, 0.106, 0.098, 0.96), // #1C1B19
                     color(0.420, 0.396, 0.365, 0.92), // #6B655D
                     color(0.0, 0.0, 0.0, 0.075),
@@ -395,7 +436,8 @@ impl HudRenderer {
                 (
                     color(0.078, 0.086, 0.114, 0.91), // #14161D @ 91%
                     color(1.0, 1.0, 1.0, 0.11),
-                    color(1.0, 1.0, 1.0, 0.045),
+                    color(1.0, 1.0, 1.0, 0.11),
+                    color(1.0, 1.0, 1.0, 0.025),
                     color(0.949, 0.957, 0.973, 0.96), // #F2F4F8
                     color(0.604, 0.635, 0.698, 0.90), // #9AA2B2
                     color(1.0, 1.0, 1.0, 0.105),
@@ -411,8 +453,25 @@ impl HudRenderer {
             if let Ok(br_bg) = rt.CreateSolidColorBrush(&bg, None) {
                 rt.FillRoundedRectangle(&pill_rr, &br_bg);
             }
-            if let Ok(br_hi) = rt.CreateSolidColorBrush(&top_hi, None) {
-                rt.DrawLine(v2(pl + rad, pt + 1.0), v2(pr - rad, pt + 1.0), &br_hi, 1.0, None);
+            // CNC angled 10:30 inner chamfer highlight wrapping smoothly around upper rounded corners.
+            let stops = [
+                D2D1_GRADIENT_STOP { position: 0.0, color: hi_peak },
+                D2D1_GRADIENT_STOP { position: 0.26, color: hi_mid },
+                D2D1_GRADIENT_STOP { position: 0.58, color: color(1.0, 1.0, 1.0, 0.0) },
+            ];
+            if let Ok(gsc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: v2(pl + pill_w * 0.32, pt + 1.0),
+                    endPoint: v2(pl + pill_w * 0.54, pb - 1.0),
+                };
+                if let Ok(br_hi) = rt.CreateLinearGradientBrush(&props, None, &gsc) {
+                    let hi_rr = D2D1_ROUNDED_RECT {
+                        rect: rect(pl + 1.25, pt + 1.25, pr - 1.25, pb - 1.25),
+                        radiusX: rad - 1.25,
+                        radiusY: rad - 1.25,
+                    };
+                    rt.DrawRoundedRectangle(&hi_rr, &br_hi, 1.0, None);
+                }
             }
             if let Ok(br_bd) = rt.CreateSolidColorBrush(&border, None) {
                 let bd_rr = D2D1_ROUNDED_RECT {
@@ -423,11 +482,12 @@ impl HudRenderer {
                 rt.DrawRoundedRectangle(&bd_rr, &br_bd, 1.0, None);
             }
 
-            // Left text column (148 logical px wide; ellipsis on overflow; CJK + Emoji safe).
+            // Left text column (8.0 DIP strict breathing gap before Prev hitbox at pr - 81.0).
             let v = hud_vertical_layout(data.progress.is_some());
             let btn_cy = v.btn_cy;
-            let text_left = pl + 14.0;
-            let text_right = pl + HUD_PILL_W - 96.0;
+            let (prev_cx, play_cx, next_cx) = hud_btn_centers(pill_w);
+            let text_left = pl + 13.0;
+            let text_right = pr - 89.0;
             let title_str = if data.title.trim().is_empty() {
                 "Vinyl Studio"
             } else {
@@ -464,19 +524,64 @@ impl HudRenderer {
                 }
                 sub_left += 9.0;
             }
-            let sub_u16: Vec<u16> = data.subtitle.encode_utf16().collect();
+            // Two-segment subtitle: reserve source badge width so ultra-long artists never truncate it.
+            let display_source = if pill_w <= 225.0 {
+                compact_source_name(&data.source)
+            } else {
+                data.source.as_str()
+            };
+            let artist_trim = data.artist.trim();
+            let avail_w = (text_right - sub_left).max(0.0);
             if let Ok(br_sub) = rt.CreateSolidColorBrush(&fg_sub, None) {
-                rt.DrawText(
-                    &sub_u16,
-                    &self.fmt_sub,
-                    &rect(sub_left, v.sub_top, text_right, v.sub_bottom),
-                    &br_sub,
-                    Default::default(),
-                    Default::default(),
-                );
+                if artist_trim.is_empty() {
+                    let src_u16: Vec<u16> = display_source.encode_utf16().collect();
+                    rt.DrawText(&src_u16, &self.fmt_sub, &rect(sub_left, v.sub_top, text_right, v.sub_bottom), &br_sub, Default::default(), Default::default());
+                } else if display_source.is_empty() {
+                    let art_u16: Vec<u16> = artist_trim.encode_utf16().collect();
+                    rt.DrawText(&art_u16, &self.fmt_sub, &rect(sub_left, v.sub_top, text_right, v.sub_bottom), &br_sub, Default::default(), Default::default());
+                } else {
+                    let badge = format!(" · {display_source}");
+                    let badge_u16: Vec<u16> = badge.encode_utf16().collect();
+                    let artist_u16: Vec<u16> = artist_trim.encode_utf16().collect();
+                    let measure_w = |u16s: &[u16]| -> f32 {
+                        let Ok(layout) = self.dwrite.CreateTextLayout(u16s, &self.fmt_sub, 1000.0, 24.0) else {
+                            return 0.0;
+                        };
+                        let mut m = DWRITE_TEXT_METRICS::default();
+                        if layout.GetMetrics(&mut m).is_ok() {
+                            m.widthIncludingTrailingWhitespace.ceil()
+                        } else {
+                            0.0
+                        }
+                    };
+                    let badge_nat = measure_w(&badge_u16);
+                    let artist_nat = measure_w(&artist_u16);
+                    let min_artist_w = 32.0f32.min(avail_w * 0.45);
+                    let max_badge_w = (avail_w - min_artist_w).max(0.0).min(avail_w * 0.62);
+                    let badge_draw_w = badge_nat.min(max_badge_w);
+                    let artist_draw_w = artist_nat.min((avail_w - badge_draw_w).max(0.0));
+                    rt.DrawText(
+                        &artist_u16,
+                        &self.fmt_sub,
+                        &rect(sub_left, v.sub_top, sub_left + artist_draw_w, v.sub_bottom),
+                        &br_sub,
+                        Default::default(),
+                        Default::default(),
+                    );
+                    let bx0 = sub_left + artist_draw_w;
+                    let bx1 = (bx0 + badge_draw_w + 2.0).min(text_right);
+                    rt.DrawText(
+                        &badge_u16,
+                        &self.fmt_sub,
+                        &rect(bx0, v.sub_top, bx1, v.sub_bottom),
+                        &br_sub,
+                        Default::default(),
+                        Default::default(),
+                    );
+                }
             }
 
-            // Right vector transport controls (Prev | Play/Pause | Next).
+            // Right vector transport controls (Prev | Play/Pause | Next, 26 DIP pitch).
             let draw_hover = |btn: HudButton, cx: f32, enabled: bool| {
                 if enabled && data.hover_btn == Some(btn) {
                     if let Ok(br_hv) = rt.CreateSolidColorBrush(&hover_bg, None) {
@@ -504,57 +609,57 @@ impl HudRenderer {
             };
 
             // Prev icon
-            draw_hover(HudButton::Prev, BTN_PREV_CX, data.can_prev);
+            draw_hover(HudButton::Prev, prev_cx, data.can_prev);
             if let Ok(br) = btn_brush(data.can_prev, false) {
                 let bar = D2D1_ROUNDED_RECT {
-                    rect: rect(BTN_PREV_CX - 5.2, btn_cy - 4.8, BTN_PREV_CX - 3.6, btn_cy + 4.8),
+                    rect: rect(prev_cx - 5.2, btn_cy - 4.8, prev_cx - 3.6, btn_cy + 4.8),
                     radiusX: 0.7,
                     radiusY: 0.7,
                 };
                 rt.FillRoundedRectangle(&bar, &br);
                 if let Some(tri) = self.make_triangle(
-                    (BTN_PREV_CX - 3.2, btn_cy),
-                    (BTN_PREV_CX + 4.4, btn_cy - 4.8),
-                    (BTN_PREV_CX + 4.4, btn_cy + 4.8),
+                    (prev_cx - 3.2, btn_cy),
+                    (prev_cx + 4.4, btn_cy - 4.8),
+                    (prev_cx + 4.4, btn_cy + 4.8),
                 ) {
                     rt.FillGeometry(&tri, &br, None);
                 }
             }
 
             // Play / Pause icon
-            draw_hover(HudButton::PlayPause, BTN_PLAY_CX, data.can_toggle);
+            draw_hover(HudButton::PlayPause, play_cx, data.can_toggle);
             if let Ok(br) = btn_brush(data.can_toggle, true) {
                 if data.is_playing {
                     for dx in [-4.0f32, 1.4f32] {
                         let rr = D2D1_ROUNDED_RECT {
-                            rect: rect(BTN_PLAY_CX + dx, btn_cy - 5.8, BTN_PLAY_CX + dx + 2.6, btn_cy + 5.8),
+                            rect: rect(play_cx + dx, btn_cy - 5.8, play_cx + dx + 2.6, btn_cy + 5.8),
                             radiusX: 0.9,
                             radiusY: 0.9,
                         };
                         rt.FillRoundedRectangle(&rr, &br);
                     }
                 } else if let Some(tri) = self.make_triangle(
-                    (BTN_PLAY_CX - 3.8, btn_cy - 6.0),
-                    (BTN_PLAY_CX + 5.6, btn_cy),
-                    (BTN_PLAY_CX - 3.8, btn_cy + 6.0),
+                    (play_cx - 3.8, btn_cy - 6.0),
+                    (play_cx + 5.6, btn_cy),
+                    (play_cx - 3.8, btn_cy + 6.0),
                 ) {
                     rt.FillGeometry(&tri, &br, None);
                 }
             }
 
             // Next icon
-            draw_hover(HudButton::Next, BTN_NEXT_CX, data.can_next);
+            draw_hover(HudButton::Next, next_cx, data.can_next);
             if let Ok(br) = btn_brush(data.can_next, false) {
                 let bar = D2D1_ROUNDED_RECT {
-                    rect: rect(BTN_NEXT_CX + 3.6, btn_cy - 4.8, BTN_NEXT_CX + 5.2, btn_cy + 4.8),
+                    rect: rect(next_cx + 3.6, btn_cy - 4.8, next_cx + 5.2, btn_cy + 4.8),
                     radiusX: 0.7,
                     radiusY: 0.7,
                 };
                 rt.FillRoundedRectangle(&bar, &br);
                 if let Some(tri) = self.make_triangle(
-                    (BTN_NEXT_CX + 3.2, btn_cy),
-                    (BTN_NEXT_CX - 4.4, btn_cy - 4.8),
-                    (BTN_NEXT_CX - 4.4, btn_cy + 4.8),
+                    (next_cx + 3.2, btn_cy),
+                    (next_cx - 4.4, btn_cy - 4.8),
+                    (next_cx - 4.4, btn_cy + 4.8),
                 ) {
                     rt.FillGeometry(&tri, &br, None);
                 }
@@ -604,7 +709,7 @@ impl HudRenderer {
             let mut pixels = vec![0u8; (stride * phys_h) as usize];
             bmp.CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
-            composite_sdf_shadow_under(&mut pixels, phys_w, phys_h, dpi_clamped, data.light_theme);
+            composite_sdf_shadow_under(&mut pixels, phys_w, phys_h, dpi_clamped, pill_w, data.light_theme);
 
             Ok((phys_w, phys_h, pixels))
         }

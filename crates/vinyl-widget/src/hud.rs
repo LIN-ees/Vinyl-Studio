@@ -31,8 +31,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub use crate::hud_layout::{
     build_hud_data, compute_hud_placement, is_cursor_in_hover_zone, HudPlacement,
 };
-#[cfg(test)]
-pub use crate::hud_layout::visual_bounds_rect;
 use crate::hud_render::{hit_test_hud_button, HudButton, HudRenderData, HudRenderer};
 use crate::win32_shell::{CMD_NEXT, CMD_PLAY_PAUSE, CMD_PREV, WM_MENU_ACTION};
 
@@ -397,6 +395,7 @@ extern "system" fn hud_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Some(rc) = slot.borrow().as_ref().cloned() {
                     let mut rt = rc.borrow_mut();
                     rt.refresh_placement();
+                    rt.last_data.pill_w = rt.placement.pill_w_dip as f32;
                     let d = rt.last_data.clone();
                     rt.paint_and_upload(&d);
                 }
@@ -511,6 +510,7 @@ impl HudController {
             placement: HudPlacement {
                 win_x: 0, win_y: 0, win_w: 1, win_h: 1,
                 pill_left: 0, pill_top: 0, pill_right: 1, pill_bottom: 1,
+                pill_w_dip: 260,
                 flipped_above: false,
             },
             alpha: 0,
@@ -552,6 +552,7 @@ impl HudController {
         let was_hidden = rt.alpha == 0 && rt.target_alpha == 0;
         let prev_pl = rt.placement;
         rt.refresh_placement();
+        data.pill_w = rt.placement.pill_w_dip as f32;
         data.hover_btn = rt.last_data.hover_btn;
         let dirty = was_hidden || rt.placement != prev_pl || rt.last_data != data;
         rt.last_data = data.clone();
@@ -589,6 +590,7 @@ impl HudController {
         rt.preview_pinned = true;
         rt.leave_since = None;
         rt.refresh_placement();
+        data.pill_w = rt.placement.pill_w_dip as f32;
         rt.alpha = 255;
         rt.target_alpha = 255;
         rt.last_data = data.clone();
@@ -606,6 +608,7 @@ impl HudController {
         data.light_theme = self.light_theme;
         if let Some(ref rc) = self.runtime {
             let mut rt = rc.borrow_mut();
+            data.pill_w = rt.placement.pill_w_dip as f32;
             data.hover_btn = rt.last_data.hover_btn;
             if rt.last_data != data {
                 rt.last_data = data.clone();
@@ -659,6 +662,7 @@ impl HudController {
                 let prev = rt.placement;
                 rt.refresh_placement();
                 if rt.placement != prev {
+                    rt.last_data.pill_w = rt.placement.pill_w_dip as f32;
                     let d = rt.last_data.clone();
                     rt.paint_and_upload(&d);
                 }
