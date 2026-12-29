@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_commands;
 mod autostart;
 mod bench_runner;
 mod config;
 mod drag;
 mod hud;
+mod hud_layout;
 mod hud_render;
 mod media_source;
 mod palette;
@@ -25,26 +27,20 @@ use bench_runner::{
     run_smtc_live_test, BenchAction, BenchRunner, BenchStage, CliOpts,
 };
 use config::{
-    resolve_window_pos, FinishKind, PlinthKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE,
-    MIN_LOGICAL_SIZE,
+    resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
 use drag::{DragEnd, DragPoll, DragState};
-use hud::{build_hud_data, HudController};
-use hud_render::{sample_preview_hud_data, sample_preview_hud_data_opts, HudRenderData};
-use media_source::{handle_media_source_cmd, SessionSummary};
+use hud::HudController;
+use hud_render::{sample_preview_hud_data, sample_preview_hud_data_opts};
+use media_source::SessionSummary;
 use palette::VinylPalette;
 use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
 use renderer::VinylRenderer;
 use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use win32_shell::{
     acquire_single_instance, apply_click_through_style, init_dark_mode_menus, install_subclass,
-    is_system_light_theme, set_hit_test_state, set_menu_state, show_context_menu, MenuState,
-    SingleInstanceGuard, TrayIcon, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID,
-    CMD_FINISH_PEARL, CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC,
-    CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200,
-    CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST, WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD,
-    WM_MENU_ACTION, WM_THEME_CHANGED,
+    is_system_light_theme, set_hit_test_state, show_context_menu, SingleInstanceGuard, TrayIcon,
+    WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD, WM_MENU_ACTION, WM_THEME_CHANGED,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
@@ -103,29 +99,29 @@ extern "system" fn menu_forward_subclass(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
-struct WidgetApp {
+pub(crate) struct WidgetApp {
     t_start: Instant,
-    cli: CliOpts,
-    cfg: WidgetConfig,
+    pub(crate) cli: CliOpts,
+    pub(crate) cfg: WidgetConfig,
     proxy: EventLoopProxy<WidgetEvent>,
     _mutex: Option<SingleInstanceGuard>,
 
-    window: Option<Arc<Window>>,
-    hwnd: Option<HWND>,
-    tray: Option<TrayIcon>,
-    hud: Option<HudController>,
-    renderer: Option<VinylRenderer>,
-    smtc: Option<SmtcHandle>,
-    smtc_state: SmtcSnapshot,
-    sessions: Vec<SessionSummary>,
-    smtc_palette: Option<VinylPalette>,
+    pub(crate) window: Option<Arc<Window>>,
+    pub(crate) hwnd: Option<HWND>,
+    pub(crate) tray: Option<TrayIcon>,
+    pub(crate) hud: Option<HudController>,
+    pub(crate) renderer: Option<VinylRenderer>,
+    pub(crate) smtc: Option<SmtcHandle>,
+    pub(crate) smtc_state: SmtcSnapshot,
+    pub(crate) sessions: Vec<SessionSummary>,
+    pub(crate) smtc_palette: Option<VinylPalette>,
     default_cover: (u32, Vec<u8>),
-    default_palette: VinylPalette,
+    pub(crate) default_palette: VinylPalette,
 
-    motor: PlatterMotor,
-    tonearm: TonearmKinematics,
-    gravity: VirtualGravity,
-    local_playing: bool,
+    pub(crate) motor: PlatterMotor,
+    pub(crate) tonearm: TonearmKinematics,
+    pub(crate) gravity: VirtualGravity,
+    pub(crate) local_playing: bool,
     accum_time: f32,
     last_step: Instant,
     next_frame: Instant,
@@ -136,160 +132,12 @@ struct WidgetApp {
     drag: DragState,
     last_click: Option<(Instant, (f64, f64))>,
 
-    bench: BenchRunner,
+    pub(crate) bench: BenchRunner,
     cycle_stage: u8,
 }
 
 impl WidgetApp {
-    fn is_effectively_playing(&self) -> bool {
-        if self.cli.bench_mode {
-            return self.bench.is_spinning();
-        }
-        if self.smtc_state.has_session {
-            self.smtc_state.is_playing
-        } else {
-            self.local_playing
-        }
-    }
-
-    fn sync_shell_state(&self) {
-        let locked = self.cfg.click_through_locked;
-        set_hit_test_state(
-            self.tonearm.display_angle(self.motor.theta),
-            locked,
-            self.cfg.plinth.has_plinth(),
-        );
-        set_menu_state(MenuState {
-            is_playing: self.is_effectively_playing(),
-            has_session: self.smtc_state.has_session,
-            can_toggle: self.smtc_state.can_toggle,
-            can_prev: self.smtc_state.can_prev,
-            can_next: self.smtc_state.can_next,
-            finish: self.cfg.finish,
-            plinth: self.cfg.plinth,
-            speed: self.cfg.speed_preset,
-            size_logical: self.cfg.size_logical,
-            always_on_top: self.cfg.always_on_top,
-            click_through_locked: locked,
-            autostart: !self.cli.bench_mode && autostart::is_enabled(),
-            show_hover_hud: self.cfg.show_hover_hud,
-            active_app_id: self.smtc_state.app_id.clone(),
-            pinned_source: self.cfg.pinned_source.clone(),
-            ignored_sources: self.cfg.ignored_sources.clone(),
-            sessions: self.sessions.clone(),
-        });
-        if let Some(ref tray) = self.tray {
-            let prefix = if locked { "[Locked] " } else { "" };
-            let tip = if self.smtc_state.has_session && !self.smtc_state.title.is_empty() {
-                if self.smtc_state.artist.is_empty() {
-                    format!("{prefix}Vinyl Studio — {}", self.smtc_state.title)
-                } else {
-                    format!("{prefix}Vinyl Studio — {} - {}", self.smtc_state.title, self.smtc_state.artist)
-                }
-            } else {
-                format!("{prefix}Vinyl Studio")
-            };
-            tray.update_tooltip(&tip);
-        }
-    }
-
-    fn toggle_play(&mut self) {
-        if self.smtc_state.has_session {
-            if let Some(ref smtc) = self.smtc {
-                smtc.send(SmtcCommand::TogglePlayPause);
-            }
-        } else {
-            self.local_playing = !self.local_playing;
-            self.motor.is_powered = self.local_playing;
-            if self.local_playing {
-                self.tonearm.command_play(0.28);
-            } else {
-                self.tonearm.command_park();
-            }
-        }
-        self.sync_shell_state();
-    }
-
-    fn set_finish(&mut self, finish: FinishKind) {
-        self.cfg.finish = finish;
-        if let Some(ref mut r) = self.renderer {
-            r.set_finish(finish);
-        }
-        if finish == FinishKind::Liquid {
-            self.gravity.wake(1.0);
-        }
-        self.draw_now();
-        if !self.cli.bench_mode {
-            self.cfg.save();
-            studio_ipc::notify_studio_config_changed();
-        }
-    }
-
-    fn set_plinth(&mut self, plinth: PlinthKind) {
-        self.cfg.plinth = plinth;
-        if let Some(ref mut r) = self.renderer {
-            r.set_plinth(plinth);
-        }
-        if let Some(ref mut h) = self.hud {
-            h.sync_plinth(plinth.has_plinth());
-        }
-        self.draw_now();
-        if !self.cli.bench_mode {
-            self.cfg.save();
-            studio_ipc::notify_studio_config_changed();
-        }
-    }
-
-    /// Silent sync handler for Studio -> Widget IPC: never saves back or re-notifies Studio.
-    fn apply_synced_config(&mut self) {
-        let next = WidgetConfig::load();
-        if next.finish != self.cfg.finish {
-            self.cfg.finish = next.finish;
-            if let Some(ref mut r) = self.renderer { r.set_finish(next.finish); }
-            if next.finish == FinishKind::Liquid { self.gravity.wake(1.0); }
-        }
-        if next.plinth != self.cfg.plinth {
-            self.cfg.plinth = next.plinth;
-            if let Some(ref mut r) = self.renderer { r.set_plinth(next.plinth); }
-            if let Some(ref mut h) = self.hud { h.sync_plinth(next.plinth.has_plinth()); }
-        }
-        if next.speed_preset != self.cfg.speed_preset {
-            self.cfg.speed_preset = next.speed_preset;
-            self.motor.set_preset(next.speed_preset);
-        }
-        self.sync_shell_state();
-        self.draw_now();
-        emit(&format!(
-            "IPC_SYNC_APPLIED finish={:?} plinth={:?} speed={:?}",
-            self.cfg.finish, self.cfg.plinth, self.cfg.speed_preset
-        ));
-    }
-
-    fn resize_logical(&mut self, next_logical: u32) {
-        let clamped = next_logical.clamp(MIN_LOGICAL_SIZE, MAX_LOGICAL_SIZE);
-        if clamped == self.cfg.size_logical {
-            return;
-        }
-        if let Some(ref mut h) = self.hud {
-            h.hide_immediately();
-        }
-        self.cfg.size_logical = clamped;
-        if let (Some(ref w), Some(hwnd)) = (&self.window, self.hwnd) {
-            let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-            let phys = ((clamped as f32) * (dpi as f32 / 96.0)).round() as u32;
-            let _ = w.request_inner_size(PhysicalSize::new(phys, phys));
-            if let Some(ref mut r) = self.renderer {
-                r.resize(phys, phys);
-                self.draw_now();
-            }
-        }
-        if !self.cli.bench_mode {
-            self.cfg.save();
-        }
-        self.sync_shell_state();
-    }
-
-    fn draw_now(&mut self) {
+    pub(crate) fn draw_now(&mut self) {
         let is_playing = self.is_effectively_playing();
         let is_liquid = self.cfg.finish == FinishKind::Liquid;
         let step_fluid = is_liquid && self.gravity.should_step_fluid();
@@ -355,104 +203,6 @@ impl WidgetApp {
             DragPoll::HardwareReleased | DragPoll::EscapePressed => { self.cancel_drag(true); }
             _ => {}
         }
-    }
-
-    fn build_hud_data(&self) -> HudRenderData {
-        let pal = self.smtc_palette.unwrap_or(self.default_palette);
-        build_hud_data(&self.smtc_state, self.local_playing, is_system_light_theme(), pal.swirl_accent)
-    }
-
-    fn apply_smtc_policy(&mut self) {
-        self.cfg.save();
-        if let Some(ref smtc) = self.smtc {
-            smtc.send(SmtcCommand::UpdatePolicy {
-                pinned_source: self.cfg.pinned_source.clone(),
-                ignored_sources: self.cfg.ignored_sources.clone(),
-            });
-        }
-        emit(&format!(
-            "SMTC_POLICY pinned={:?} ignored={:?}",
-            self.cfg.pinned_source, self.cfg.ignored_sources
-        ));
-    }
-
-    fn set_speed(&mut self, preset: SpeedPreset) {
-        self.cfg.speed_preset = preset;
-        self.motor.set_preset(preset);
-        self.cfg.save();
-        studio_ipc::notify_studio_config_changed();
-    }
-
-    fn handle_menu_cmd(&mut self, cmd: usize, event_loop: &ActiveEventLoop) {
-        match cmd {
-            CMD_PLAY_PAUSE => self.toggle_play(),
-            CMD_PREV => if let Some(ref s) = self.smtc { s.send(SmtcCommand::Previous); },
-            CMD_NEXT => if let Some(ref s) = self.smtc { s.send(SmtcCommand::Next); },
-            CMD_FINISH_CLASSIC => self.set_finish(FinishKind::Classic),
-            CMD_FINISH_LIQUID => self.set_finish(FinishKind::Liquid),
-            CMD_FINISH_HOLO => self.set_finish(FinishKind::Holo),
-            CMD_FINISH_PEARL => self.set_finish(FinishKind::Pearl),
-            CMD_PLINTH_NONE => self.set_plinth(PlinthKind::None),
-            CMD_PLINTH_ALUMINUM => self.set_plinth(PlinthKind::Aluminum),
-            CMD_PLINTH_WALNUT => self.set_plinth(PlinthKind::Walnut),
-            CMD_PLINTH_ACRYLIC => self.set_plinth(PlinthKind::Acrylic),
-            CMD_SPEED_6 => self.set_speed(SpeedPreset::Ambient),
-            CMD_SPEED_12 => self.set_speed(SpeedPreset::Gentle),
-            CMD_SPEED_33 => self.set_speed(SpeedPreset::Realistic),
-            CMD_SIZE_200 => self.resize_logical(200),
-            CMD_SIZE_260 => self.resize_logical(260),
-            CMD_SIZE_360 => self.resize_logical(360),
-            CMD_TOGGLE_TOPMOST => {
-                self.cfg.always_on_top = !self.cfg.always_on_top;
-                if let Some(ref w) = self.window {
-                    w.set_window_level(if self.cfg.always_on_top {
-                        WindowLevel::AlwaysOnTop
-                    } else {
-                        WindowLevel::Normal
-                    });
-                }
-                if let Some(ref mut h) = self.hud { h.sync_topmost(self.cfg.always_on_top); }
-                self.cfg.save();
-            }
-            CMD_TOGGLE_LOCK => {
-                self.cfg.click_through_locked = !self.cfg.click_through_locked;
-                if let Some(hwnd) = self.hwnd {
-                    apply_click_through_style(hwnd, self.cfg.click_through_locked);
-                }
-                if self.cfg.click_through_locked {
-                    if let Some(ref mut h) = self.hud { h.hide_immediately(); }
-                }
-                self.cfg.save();
-            }
-            CMD_TOGGLE_HOVER_HUD => {
-                self.cfg.show_hover_hud = !self.cfg.show_hover_hud;
-                if let Some(ref mut h) = self.hud { h.set_enabled(self.cfg.show_hover_hud); }
-                self.cfg.save();
-            }
-            CMD_TOGGLE_AUTOSTART => {
-                let next = !autostart::is_enabled();
-                emit(&match autostart::set_enabled(next) { Ok(()) => format!("AUTOSTART_SET enabled={next}"), Err(e) => format!("AUTOSTART_ERR={e}") });
-            }
-            CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
-            CMD_QUIT => { if let Some(ref s) = self.smtc { s.send(SmtcCommand::Shutdown); } event_loop.exit(); }
-            other => {
-                if handle_media_source_cmd(other, &mut self.cfg, &self.smtc_state.app_id, &self.sessions) {
-                    self.apply_smtc_policy();
-                }
-            }
-        }
-        self.sync_shell_state();
-    }
-
-    fn is_animating(&self) -> bool {
-        if self.cli.bench_mode {
-            return self.bench.is_spinning();
-        }
-        let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
-        self.is_effectively_playing()
-            || !self.motor.is_settled()
-            || !self.tonearm.is_settled()
-            || liquid_busy
     }
 }
 
