@@ -3,6 +3,19 @@
 All notable user-facing changes to **Vinyl Studio** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-30
+
+### Added
+- **Event-Driven Fullscreen Auto-Sleep** (`Auto-Hide in Fullscreen`, default on): zero-polling `ABN_FULLSCREENAPP` + `SetWinEventHook(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)` + `SHQueryUserNotificationState` hides the widget and halts DX12 submits during fullscreen games, `F11` video, and system presentation mode. *(Does not detect windowed screen sharing in Zoom/Teams/Discord/Tencent Meeting; use tray left-click or a custom hotkey.)*
+- **Tray Left-Click Show/Hide & Opt-In Global Hotkey**: left-clicking the tray icon toggles visibility (`0%` CPU/GPU when hidden; runtime-only, never persisted so relaunches stay visible). Optional `"toggle_hotkey"` in `widget.json` (default `null`, e.g. `"Ctrl+Alt+Shift+V"`) registers via `RegisterHotKey` with `MOD_NOREPEAT` and rejects bare keys without modifiers.
+- **`Space Gray` 4th Plinth**: brushed anodized aluminum (`#797E87 → #40444A` diagonal sheen) with horizontal brushed grain, crisp `10:30` cool titanium CNC chamfer, dark-wallpaper-safe neutral shadow (`rgb(14,12,10)`), and recessed machined slotted screws (aligned at `45°`). `vinyl-studio-host` preserves `"space_gray"` when users edit other Studio controls.
+- **`350 ms` Linear-Light Track-Switch Dissolve + OKLab Highlight Interpolation**: lazily allocates a single `1.31 MiB` (`512×512` 3-mip) `prev_albedo` texture on the first cover change (`+0.00 MB` on boot/idle; empirical DX12 heap suballocation net delta `~0.2 MB`), dissolves disc/artwork in linear light directly into the razor-sharp new cover (zero sharpness jump at `t = 1.0`), and interpolates highlights/palette in OKLab space with zero per-frame re-bakes and zero HUD CPU redraws.
+
+### Changed
+- Redesigned the playing-state status LED into a physical recessed dark bezel socket with a tight zero-additive `mix()` amber pinhole jewel, eliminating white blowout on pale anodized `Aluminum`.
+- Added a strictly interior `~0.5–1px` warm-gray perimeter contact rim on silver `Aluminum` plinth so its top-left edge holds cleanly on `#EFECE6` warm paper with zero bright halo on dark wallpapers.
+- Extracted CLI benchmark and HUD preview state machines from `main.rs` into `bench_runner.rs` (`797 → 686` lines before features).
+
 ## [0.3.1] - 2026-12-30
 
 ### Added

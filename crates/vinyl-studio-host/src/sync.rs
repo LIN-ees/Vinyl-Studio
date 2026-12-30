@@ -52,6 +52,10 @@ pub fn finish_web_to_widget(v: &str) -> &'static str {
     }
 }
 
+pub fn is_web_known_plinth(v: &str) -> bool {
+    matches!(v, "none" | "naked" | "aluminum" | "walnut" | "acrylic")
+}
+
 pub fn plinth_widget_to_web(v: &str) -> &'static str {
     match v {
         "aluminum" => "aluminum",
@@ -137,9 +141,13 @@ pub fn read_sync_fields(path: &Path) -> SyncFields {
     out
 }
 
-/// Incrementally updates ONLY `finish`, `plinth`, and `speed_preset` in `widget.json`,
-/// preserving all widget-owned and future unknown keys verbatim.
-pub fn merge_sync_fields(path: &Path, fields: &SyncFields) -> std::io::Result<()> {
+/// Incrementally updates `finish`, `speed_preset`, and (unless preserving a widget-only plinth
+/// such as `"space_gray"` when the user did not switch plinth in Studio) `plinth`.
+pub fn merge_sync_fields_guarded(
+    path: &Path,
+    fields: &SyncFields,
+    plinth_changed: bool,
+) -> std::io::Result<()> {
     let mut map: Map<String, Value> = match read_string_with_retry(path) {
         Some(raw) => match serde_json::from_str::<Value>(raw.trim()) {
             Ok(Value::Object(m)) => m,
@@ -152,10 +160,17 @@ pub fn merge_sync_fields(path: &Path, fields: &SyncFields) -> std::io::Result<()
         "finish".to_string(),
         Value::String(finish_web_to_widget(&fields.finish).to_string()),
     );
-    map.insert(
-        "plinth".to_string(),
-        Value::String(plinth_web_to_widget(&fields.plinth).to_string()),
-    );
+    let preserve_widget_only_plinth = !plinth_changed
+        && map
+            .get("plinth")
+            .and_then(|v| v.as_str())
+            .is_some_and(|existing| !is_web_known_plinth(existing));
+    if !preserve_widget_only_plinth {
+        map.insert(
+            "plinth".to_string(),
+            Value::String(plinth_web_to_widget(&fields.plinth).to_string()),
+        );
+    }
     map.insert(
         "speed_preset".to_string(),
         Value::String(normalize_speed(&fields.speed_preset).to_string()),
@@ -187,6 +202,13 @@ pub fn merge_sync_fields(path: &Path, fields: &SyncFields) -> std::io::Result<()
     }
     let _ = std::fs::remove_file(&tmp);
     Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+/// Incrementally updates ONLY `finish`, `plinth`, and `speed_preset` in `widget.json`,
+/// preserving all widget-owned and future unknown keys verbatim.
+#[cfg(test)]
+pub fn merge_sync_fields(path: &Path, fields: &SyncFields) -> std::io::Result<()> {
+    merge_sync_fields_guarded(path, fields, true)
 }
 
 /// Dynamically looks up the widget window by its unique title on every send so restart order
@@ -302,5 +324,34 @@ mod tests {
         assert_eq!(finish_widget_to_web("unknown"), "holo_glitter");
         assert_eq!(plinth_widget_to_web("unknown"), "naked");
         assert_eq!(normalize_speed("unknown"), "ambient");
+    }
+
+    #[test]
+    fn sync_preserves_widget_only_space_gray_when_plinth_unchanged() {
+        let p = temp_cfg_path("space_gray_preserve");
+        let seed = r#"{ "finish": "holo", "plinth": "space_gray", "speed_preset": "ambient" }"#;
+        std::fs::write(&p, seed).unwrap();
+
+        let same_plinth = SyncFields {
+            finish: "pearl".to_string(),
+            plinth: "naked".to_string(), // web fallback while Studio didn't switch plinth
+            speed_preset: "gentle".to_string(),
+        };
+        merge_sync_fields_guarded(&p, &same_plinth, false).unwrap();
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(parsed["finish"], "pearl");
+        assert_eq!(parsed["speed_preset"], "gentle");
+        assert_eq!(parsed["plinth"], "space_gray");
+
+        // Explicit plinth switch in Studio overwrites normally.
+        let switched = SyncFields {
+            finish: "pearl".to_string(),
+            plinth: "walnut".to_string(),
+            speed_preset: "gentle".to_string(),
+        };
+        merge_sync_fields_guarded(&p, &switched, true).unwrap();
+        let parsed2: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(parsed2["plinth"], "walnut");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }

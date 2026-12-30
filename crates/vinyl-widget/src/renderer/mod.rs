@@ -4,6 +4,7 @@
 
 mod audit;
 pub mod cover;
+mod crossfade;
 mod fluid_pass;
 mod geometry;
 mod pipelines;
@@ -20,6 +21,7 @@ use crate::config::{FinishKind, PlinthKind};
 use crate::palette::{extract_vinyl_palette, VinylPalette};
 use crate::physics::compute_tonearm_obb;
 use cover::{create_cover_texture_and_upload, upload_cover_mips};
+use crossfade::CoverCrossfade;
 use fluid_pass::FluidPass;
 use geometry::{build_disc_mesh, build_shadow_annulus};
 use pipelines::{
@@ -83,9 +85,11 @@ pub struct VinylRenderer {
     cover_size: u32,
     cover_tex: wgpu::Texture,
     cover_view: wgpu::TextureView,
+    baked_albedo_tex: wgpu::Texture,
     baked_albedo_view: wgpu::TextureView,
     baked_albedo_mips: [wgpu::TextureView; 3],
     baked_groove_view: wgpu::TextureView,
+    crossfade: CoverCrossfade,
 
     disc_vbuf: wgpu::Buffer,
     disc_ibuf: wgpu::Buffer,
@@ -280,7 +284,7 @@ impl VinylRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let baked_albedo_view = albedo_tex.create_view(&Default::default());
@@ -340,6 +344,7 @@ impl VinylRenderer {
         });
 
         let mut fluid_pass = FluidPass::new(&device, &queue);
+        let crossfade = CoverCrossfade::new(BAKE_SIZE, initial_palette);
         let t_pipe = Instant::now();
         let (bake_bgl, bake_pipeline) = create_bake_pipeline(&device);
         let bake_bg = Self::make_bake_bg(&device, &bake_bgl, &uniform_buf, &sampler, &cover_view);
@@ -382,6 +387,7 @@ impl VinylRenderer {
             &cover_view,
             &cover_sampler,
             &fluid_pass,
+            crossfade.prev_view(&baked_albedo_view),
         );
         let mut disc_pipelines: [Option<wgpu::RenderPipeline>; 4] = [None, None, None, None];
         disc_pipelines[initial_finish.finish_id() as usize] =
@@ -400,9 +406,11 @@ impl VinylRenderer {
             cover_size: initial_cover_size,
             cover_tex,
             cover_view,
+            baked_albedo_tex: albedo_tex,
             baked_albedo_view,
             baked_albedo_mips,
             baked_groove_view,
+            crossfade,
             disc_vbuf,
             disc_ibuf,
             disc_index_count: di.len() as u32,
@@ -469,6 +477,7 @@ impl VinylRenderer {
         cover: &wgpu::TextureView,
         cover_samp: &wgpu::Sampler,
         fluid: &FluidPass,
+        prev_albedo: &wgpu::TextureView,
     ) -> [wgpu::BindGroup; 2] {
         let mk = |fv: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -482,6 +491,7 @@ impl VinylRenderer {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(cover) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(cover_samp) },
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(fv) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(prev_albedo) },
                 ],
             })
         };
@@ -504,6 +514,7 @@ impl VinylRenderer {
             &self.cover_view,
             &self.cover_sampler,
             &self.fluid_pass,
+            self.crossfade.prev_view(&self.baked_albedo_view),
         );
     }
 
@@ -521,6 +532,8 @@ impl VinylRenderer {
         if finish == FinishKind::Liquid && self.fluid_pass.ensure_initialized(&self.device, &self.queue, &self.sampler) {
             self.rebuild_disc_bgs();
         }
+        let target = self.crossfade.snap();
+        self.apply_palette_uniforms(target, 1.0);
         self.bake_static();
     }
 
@@ -538,11 +551,18 @@ impl VinylRenderer {
         self.update_obb(self.uniforms.arm_angle, self.uniforms.lift_height);
     }
 
+    fn apply_palette_uniforms(&mut self, p: VinylPalette, crossfade_t: f32) {
+        self.uniforms.base_tint = [p.base_tint[0], p.base_tint[1], p.base_tint[2], crossfade_t];
+        self.uniforms.swirl_accent = p.swirl_vec4();
+        self.uniforms.rim_highlight = p.rim_vec4();
+    }
+
     pub fn set_cover_and_palette(&mut self, size: u32, rgba: &[u8], palette: VinylPalette) {
+        let allocated_now = self.crossfade.begin_transition(
+            &self.device, &self.queue, &self.baked_albedo_tex, palette,
+        );
         let sz = size.max(1);
-        self.uniforms.base_tint = palette.base_vec4();
-        self.uniforms.swirl_accent = palette.swirl_vec4();
-        self.uniforms.rim_highlight = palette.rim_vec4();
+        let mut need_bg = allocated_now;
         if sz == self.cover_size {
             upload_cover_mips(&self.queue, &self.cover_tex, sz, rgba);
         } else {
@@ -551,10 +571,27 @@ impl VinylRenderer {
             self.cover_tex = tex;
             self.cover_view = view;
             self.cover_size = sz;
+            need_bg = true;
+        }
+        if need_bg {
             self.rebuild_disc_bgs();
         }
+        self.apply_palette_uniforms(palette, 1.0);
         self.bake_static();
+        let start_pal = self.crossfade.current_palette();
+        self.apply_palette_uniforms(start_pal, self.crossfade.current_t());
     }
+
+    pub fn step_crossfade(&mut self, dt: f32) {
+        if self.crossfade.is_active() {
+            let (t, pal) = self.crossfade.step(dt);
+            self.apply_palette_uniforms(pal, t);
+        }
+    }
+
+    pub fn is_crossfading(&self) -> bool { self.crossfade.is_active() }
+    #[cfg(test)]
+    pub fn crossfade_allocated(&self) -> bool { self.crossfade.is_allocated() }
 
     pub fn bake_static(&mut self) {
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
@@ -646,6 +683,7 @@ impl VinylRenderer {
         self.uniforms.tilt_x = tilt_x;
         self.uniforms.tilt_y = tilt_y;
         self.uniforms.is_playing = if is_playing { 1.0 } else { 0.0 };
+        self.uniforms.base_tint[3] = self.crossfade.current_t();
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
         self.update_obb(arm_angle, lift_height);
 

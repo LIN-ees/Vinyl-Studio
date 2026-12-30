@@ -6,6 +6,8 @@ mod autostart;
 mod bench_runner;
 mod config;
 mod drag;
+mod fullscreen_guard;
+mod hotkey;
 mod hud;
 mod hud_input;
 mod hud_layout;
@@ -34,6 +36,8 @@ use config::{
     resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
 use drag::{DragEnd, DragPoll, DragState};
+use fullscreen_guard::FullscreenGuard;
+use hotkey::GlobalHotkey;
 use hud::HudController;
 use media_source::SessionSummary;
 use palette::VinylPalette;
@@ -43,9 +47,9 @@ use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use os_events::{configure_widget_window, show_fatal_error};
 use win32_shell::{
     acquire_single_instance, init_dark_mode_menus, is_system_light_theme, set_hit_test_state,
-    show_context_menu, SingleInstanceGuard, TrayIcon, WM_CAPTURE_LOST, WM_CONFIG_SYNC_FWD,
-    WM_DISPLAY_CHANGED, WM_HUD_SEEK, WM_MENU_ACTION, WM_POWER_STATE, WM_TASKBAR_CREATED,
-    WM_THEME_CHANGED,
+    show_context_menu, SingleInstanceGuard, TrayIcon, WM_APPBAR_NOTIFY_FWD, WM_CAPTURE_LOST,
+    WM_CONFIG_SYNC_FWD, WM_DISPLAY_CHANGED, WM_FULLSCREEN_CHECK_FWD, WM_HUD_SEEK, WM_MENU_ACTION,
+    WM_POWER_STATE, WM_TASKBAR_CREATED, WM_THEME_CHANGED,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{
@@ -71,6 +75,8 @@ enum WidgetEvent {
     TaskbarCreated,
     DisplayChanged,
     PowerState(bool),
+    AppBarNotify(usize, isize),
+    FullscreenCheck,
 }
 
 static MENU_PROXY: std::sync::OnceLock<EventLoopProxy<WidgetEvent>> = std::sync::OnceLock::new();
@@ -91,6 +97,8 @@ extern "system" fn menu_forward_subclass(
         WM_TASKBAR_CREATED => Some(WidgetEvent::TaskbarCreated),
         WM_DISPLAY_CHANGED => Some(WidgetEvent::DisplayChanged),
         WM_POWER_STATE => Some(WidgetEvent::PowerState(wparam.0 != 0)),
+        WM_APPBAR_NOTIFY_FWD => Some(WidgetEvent::AppBarNotify(wparam.0, lparam.0)),
+        WM_FULLSCREEN_CHECK_FWD => Some(WidgetEvent::FullscreenCheck),
         WM_HUD_SEEK => Some(WidgetEvent::HudSeek((wparam.0 as f32 / 10_000.0).clamp(0.0, 1.0))),
         _ => None,
     };
@@ -139,6 +147,11 @@ pub(crate) struct WidgetApp {
     pub(crate) seek_lock_until: Option<Instant>,
     pub(crate) seek_lock_epoch_ms: u64,
     pub(crate) system_suspended: bool,
+    pub(crate) user_hidden: bool,
+    pub(crate) auto_hidden_fullscreen: bool,
+    pub(crate) currently_visible: bool,
+    pub(crate) fs_guard: Option<FullscreenGuard>,
+    pub(crate) hotkey: Option<GlobalHotkey>,
     pub(crate) cycle_stage: u8,
 }
 
@@ -302,6 +315,12 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
 
         let no_bg = self.cli.bench_mode || self.cli.hud_preview.is_some() || self.cli.hud_cycle_test;
         let tray = if !no_bg { Some(TrayIcon::new(hwnd, "Vinyl Studio")) } else { None };
+        let fs_guard = if !no_bg { Some(FullscreenGuard::install(hwnd)) } else { None };
+        let hotkey = if !no_bg {
+            Some(GlobalHotkey::register(hwnd, self.cfg.toggle_hotkey.as_deref()))
+        } else {
+            None
+        };
         let _ = MENU_PROXY.set(self.proxy.clone());
         let smtc = if !no_bg {
             let p = self.proxy.clone();
@@ -328,6 +347,8 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         self.window = Some(window);
         self.hwnd = Some(hwnd);
         self.tray = tray;
+        self.fs_guard = fs_guard;
+        self.hotkey = hotkey;
         self.hud = Some(hud_ctrl);
         self.renderer = Some(renderer);
         self.smtc = smtc;
@@ -337,9 +358,18 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
 
         self.init_cli_modes();
 
+        if self.cfg.auto_hide_fullscreen {
+            if let Some(ref g) = self.fs_guard {
+                self.auto_hidden_fullscreen = g.is_fullscreen_now();
+            }
+        }
         self.sync_shell_state();
-        self.draw_now();
+        self.sync_visibility();
+        if self.currently_visible {
+            self.draw_now();
+        }
         if self.cli.cold_only {
+            self.shutdown_os_guards();
             event_loop.exit();
         }
     }
@@ -377,20 +407,28 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             }
             WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
                 self.smtc_palette = Some(palette);
+                self.last_step = Instant::now();
+                self.next_frame = self.last_step;
                 if let Some(ref mut r) = self.renderer {
                     r.set_cover_and_palette(size, &rgba, palette);
                 }
-                self.draw_now();
+                if self.currently_visible {
+                    self.draw_now();
+                }
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
                 self.smtc_palette = None;
+                self.last_step = Instant::now();
+                self.next_frame = self.last_step;
                 if let Some(ref mut r) = self.renderer {
                     r.set_cover_and_palette(self.default_cover.0, &self.default_cover.1, self.default_palette);
                 }
-                self.draw_now();
+                if self.currently_visible {
+                    self.draw_now();
+                }
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
@@ -428,12 +466,28 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             WidgetEvent::TaskbarCreated => self.handle_taskbar_created(),
             WidgetEvent::DisplayChanged => self.handle_display_changed(),
             WidgetEvent::PowerState(suspended) => self.handle_power_state(suspended),
+            WidgetEvent::AppBarNotify(wp, lp) => {
+                if let Some(ref mut g) = self.fs_guard {
+                    if let Some(is_fs) = g.on_appbar_notify(wp, lp) {
+                        self.auto_hidden_fullscreen = self.cfg.auto_hide_fullscreen && is_fs;
+                        self.sync_visibility();
+                    }
+                }
+            }
+            WidgetEvent::FullscreenCheck => {
+                if let Some(ref mut g) = self.fs_guard {
+                    let is_fs = g.on_foreground_changed();
+                    self.auto_hidden_fullscreen = self.cfg.auto_hide_fullscreen && is_fs;
+                    self.sync_visibility();
+                }
+            }
         }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
+                self.shutdown_os_guards();
                 if let Some(ref smtc) = self.smtc {
                     smtc.send(SmtcCommand::Shutdown);
                 }
@@ -564,20 +618,30 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 if self.cfg.finish == FinishKind::Liquid {
                     self.gravity.step(dt, self.motor.visual_omega);
                 }
+                let crossfading = if let Some(ref mut r) = self.renderer {
+                    r.step_crossfade(dt);
+                    r.is_crossfading()
+                } else {
+                    false
+                };
                 set_hit_test_state(
                     self.tonearm.display_angle(self.motor.theta),
                     self.cfg.click_through_locked,
                     self.cfg.plinth.has_plinth(),
                 );
                 self.draw_now();
-                let step = desired_frame_interval(
-                    self.cfg.speed_preset,
-                    self.cfg.finish,
-                    self.motor.is_steady_speed(),
-                    self.tonearm.is_tracking(),
-                    self.gravity.should_step_fluid(),
-                    self.cfg.adaptive_30fps,
-                );
+                let step = if crossfading {
+                    Duration::from_nanos(16_666_667)
+                } else {
+                    desired_frame_interval(
+                        self.cfg.speed_preset,
+                        self.cfg.finish,
+                        self.motor.is_steady_speed(),
+                        self.tonearm.is_tracking(),
+                        self.gravity.should_step_fluid(),
+                        self.cfg.adaptive_30fps,
+                    )
+                };
                 self.next_frame += step;
                 if self.next_frame < now {
                     self.next_frame = now + step;
@@ -680,6 +744,11 @@ fn main() {
         seek_lock_until: None,
         seek_lock_epoch_ms: 0,
         system_suspended: false,
+        user_hidden: false,
+        auto_hidden_fullscreen: false,
+        currently_visible: true,
+        fs_guard: None,
+        hotkey: None,
         cycle_stage: 0,
     };
     event_loop.run_app(&mut app).expect("run_app");

@@ -329,6 +329,8 @@ fn config_atomic_save_and_load_roundtrip() {
         adaptive_30fps: true,
         show_hover_hud: false,
         hud_dynamic_accent: true,
+        auto_hide_fullscreen: true,
+        toggle_hotkey: Some("Ctrl+Alt+Shift+V".to_string()),
         pinned_source: Some("cloudmusic.exe".to_string()),
         ignored_sources: vec!["msedge.exe".to_string()],
         extra: serde_json::Map::new(),
@@ -1019,13 +1021,218 @@ fn adaptive_tray_icon_is_straight_bgra_contrasted_and_centered() {
 
 #[test]
 fn power_suspend_gates_animation_even_while_playing() {
-    use crate::app_commands::should_animate;
-    // Active playback/transitions animate normally when awake.
-    assert!(should_animate(false, true, true, true, false));
-    assert!(should_animate(false, false, false, true, false));
-    assert!(should_animate(false, false, true, false, false));
-    assert!(should_animate(false, false, true, true, true));
-    assert!(!should_animate(false, false, true, true, false));
-    // Suspended MUST return false even if playing, unsettled, or sloshing Liquid.
-    assert!(!should_animate(true, true, false, false, true));
+    use crate::app_commands::{compute_widget_visible, should_animate};
+    // Pure visibility matrix (all 8 combinations).
+    assert!(compute_widget_visible(false, false, false));
+    for (uh, fs, sus) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, true, false),
+        (true, false, true),
+        (false, true, true),
+        (true, true, true),
+    ] {
+        assert!(!compute_widget_visible(uh, fs, sus));
+    }
+    // Active playback/transitions animate normally when visible.
+    assert!(should_animate(true, true, true, true, false, false));
+    assert!(should_animate(true, false, false, true, false, false));
+    assert!(should_animate(true, false, true, false, false, false));
+    assert!(should_animate(true, false, true, true, true, false));
+    assert!(should_animate(true, false, true, true, false, true)); // paused track-switch crossfade
+    assert!(!should_animate(true, false, true, true, false, false));
+    // Hidden/fullscreen/suspended MUST return false even if playing, unsettled, sloshing, or crossfading.
+    assert!(!should_animate(false, true, false, false, true, true));
+}
+
+#[test]
+fn hotkey_parser_enforces_modifiers_norepeat_and_bounds() {
+    use crate::hotkey::{parse_hotkey, MOD_ALT_U32, MOD_CONTROL_U32, MOD_NOREPEAT_U32, MOD_SHIFT_U32, MOD_WIN_U32};
+    let h1 = parse_hotkey("Ctrl+Alt+Shift+V").unwrap();
+    assert_eq!(h1.vk, b'V' as u32);
+    assert_eq!(h1.modifiers, MOD_CONTROL_U32 | MOD_ALT_U32 | MOD_SHIFT_U32 | MOD_NOREPEAT_U32);
+
+    let h2 = parse_hotkey("alt + f12").unwrap();
+    assert_eq!(h2.vk, 0x7B);
+    assert_eq!(h2.modifiers, MOD_ALT_U32 | MOD_NOREPEAT_U32);
+
+    let h3 = parse_hotkey("Win+Shift+0").unwrap();
+    assert_eq!(h3.vk, b'0' as u32);
+    assert_eq!(h3.modifiers, MOD_WIN_U32 | MOD_SHIFT_U32 | MOD_NOREPEAT_U32);
+
+    // Reject bare keys (no modifiers), duplicates, empty strings, and unsupported keys.
+    assert!(parse_hotkey("V").is_err());
+    assert!(parse_hotkey("F1").is_err());
+    assert!(parse_hotkey("").is_err());
+    assert!(parse_hotkey("Ctrl+Ctrl+V").is_err());
+    assert!(parse_hotkey("Ctrl+A+B").is_err());
+    assert!(parse_hotkey("Ctrl+Space").is_err());
+    assert!(parse_hotkey("Ctrl+").is_err());
+}
+
+#[test]
+fn fullscreen_state_unions_appbar_and_quns_and_clears_stale() {
+    use crate::fullscreen_guard::compute_fullscreen_state;
+    // Chrome/Edge F11 video: ABN_FULLSCREENAPP(TRUE) even if QUNS stays false.
+    assert_eq!(compute_fullscreen_state(true, false, false, false), (true, true));
+    // Foreground change while F11 video still covers monitor retains appbar_fs.
+    assert_eq!(compute_fullscreen_state(true, false, true, true), (true, true));
+    // Alt-Tab to normal window after missing ABN_FULLSCREENAPP(FALSE) clears stale appbar_fs.
+    assert_eq!(compute_fullscreen_state(true, false, false, true), (false, false));
+    // QUNS alone suppresses widget.
+    assert_eq!(compute_fullscreen_state(false, true, false, true), (false, true));
+    assert_eq!(compute_fullscreen_state(false, false, true, true), (false, false));
+}
+
+#[test]
+fn space_gray_plinth_and_v040_config_defaults() {
+    let json_old = r#"{ "finish": "holo", "plinth": "aluminum", "speed_preset": "ambient" }"#;
+    let cfg: WidgetConfig = serde_json::from_str(json_old).unwrap();
+    assert!(cfg.auto_hide_fullscreen);
+    assert_eq!(cfg.toggle_hotkey, None);
+
+    let json_sg = r#"{ "plinth": "space_gray", "auto_hide_fullscreen": false, "toggle_hotkey": "Ctrl+Alt+Shift+V" }"#;
+    let cfg_sg: WidgetConfig = serde_json::from_str(json_sg).unwrap();
+    assert_eq!(cfg_sg.plinth, PlinthKind::SpaceGray);
+    assert_eq!(cfg_sg.plinth.plinth_id(), 4);
+    assert!(cfg_sg.plinth.has_plinth());
+    assert_eq!(cfg_sg.plinth.scene_scale(), 0.84);
+    assert!(!cfg_sg.auto_hide_fullscreen);
+    assert_eq!(cfg_sg.toggle_hotkey.as_deref(), Some("Ctrl+Alt+Shift+V"));
+    let ser = serde_json::to_string(&cfg_sg).unwrap();
+    assert!(ser.contains(r#""plinth":"space_gray""#));
+    assert!(!ser.contains("user_hidden"));
+}
+
+#[test]
+fn oklab_lerp_preserves_mid_saturation_and_gamut_bounds() {
+    use crate::palette::{lerp_oklab_srgb, VinylPalette};
+    let blue = [0.10, 0.35, 0.88];
+    let amber = [0.92, 0.56, 0.18];
+    assert_eq!(lerp_oklab_srgb(blue, amber, 0.0), blue);
+    assert_eq!(lerp_oklab_srgb(blue, amber, 1.0), amber);
+    let mid = lerp_oklab_srgb(blue, amber, 0.5);
+    for c in mid {
+        assert!((0.0..=1.0).contains(&c), "out of sRGB bounds: {c}");
+    }
+    let mid_lab = rgb_to_oklab(mid[0], mid[1], mid[2]);
+    let mid_chroma = mid_lab[1].hypot(mid_lab[2]);
+    assert!(mid_chroma > 0.04, "OKLab midpoint should stay vibrant, got C={mid_chroma:.4}");
+
+    let p0 = VinylPalette { base_tint: blue, swirl_accent: blue, rim_highlight: [0.8, 0.85, 0.95] };
+    let p1 = VinylPalette { base_tint: amber, swirl_accent: amber, rim_highlight: [0.98, 0.90, 0.78] };
+    assert_eq!(VinylPalette::lerp_oklab(p0, p1, 0.0), p0);
+    assert_eq!(VinylPalette::lerp_oklab(p0, p1, 1.0), p1);
+}
+
+#[test]
+fn crossfade_lazy_alloc_and_settlement_headless() {
+    use crate::renderer::VinylRenderer;
+    let cover_a = vec![40u8; 64 * 64 * 4];
+    let mut cover_b = vec![20u8; 64 * 64 * 4];
+    for px in cover_b.chunks_exact_mut(4) {
+        px[0] = 210;
+        px[1] = 110;
+        px[2] = 45;
+        px[3] = 255;
+    }
+    let pal_a = VinylRenderer::default_palette_for_cover(&cover_a, 64);
+    let pal_b = VinylRenderer::default_palette_for_cover(&cover_b, 64);
+    let mut r = VinylRenderer::new_headless(FinishKind::Holo, 64, &cover_a, pal_a);
+    assert!(!r.crossfade_allocated(), "prev_albedo must be lazy before first cover switch");
+    assert!(!r.is_crossfading());
+
+    r.set_cover_and_palette(64, &cover_b, pal_b);
+    assert!(r.crossfade_allocated());
+    assert!(r.is_crossfading());
+
+    r.step_crossfade(0.15);
+    assert!(r.is_crossfading());
+    r.step_crossfade(0.25);
+    assert!(!r.is_crossfading(), "crossfade must settle cleanly after 350ms");
+}
+
+#[test]
+fn crossfade_midframe_t05_linear_blend_no_gray_mud() {
+    use crate::renderer::{VinylRenderer, BAKE_SIZE};
+    let make_cover = |r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut out = vec![0u8; 64 * 64 * 4];
+        for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            let x = (i % 64) as i32;
+            let y = (i / 64) as i32;
+            let stripe = if (x - 32).abs() < 4 && (y - 32).abs() < 16 { 30i32 } else { 0 };
+            px[0] = (r as i32 + stripe).clamp(0, 255) as u8;
+            px[1] = (g as i32 + stripe).clamp(0, 255) as u8;
+            px[2] = (b as i32 + stripe).clamp(0, 255) as u8;
+            px[3] = 255;
+        }
+        out
+    };
+    let cobalt = make_cover(24, 72, 210);
+    let crimson = make_cover(220, 68, 32);
+    let pal_a = VinylRenderer::default_palette_for_cover(&cobalt, 64);
+    let pal_b = VinylRenderer::default_palette_for_cover(&crimson, 64);
+    let mut r = VinylRenderer::new_headless(FinishKind::Pearl, 64, &cobalt, pal_a);
+    let dump_dir = std::env::var_os("VINYL_DUMP_CROSSFADE_DIR").map(std::path::PathBuf::from);
+    let tmp_dir = dump_dir.unwrap_or_else(|| std::env::temp_dir().join("vinyl_cf_test"));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+
+    let p00 = tmp_dir.join("v040b_crossfade_t00.png");
+    let p05 = tmp_dir.join("v040b_crossfade_t05.png");
+    let p10 = tmp_dir.join("v040b_crossfade_t10.png");
+    r.render_audit_png(FinishKind::Pearl, PlinthKind::None, 0.25, -0.10, 0.0, &p00);
+
+    r.set_cover_and_palette(64, &crimson, pal_b);
+    r.step_crossfade(0.175); // exact t = 0.50 (smoothstep(0.5) = 0.5)
+    assert!(r.is_crossfading());
+    r.render_audit_png(FinishKind::Pearl, PlinthKind::None, 0.25, -0.10, 0.0, &p05);
+
+    r.step_crossfade(0.25); // settled t = 1.0
+    assert!(!r.is_crossfading());
+    r.render_audit_png(FinishKind::Pearl, PlinthKind::None, 0.25, -0.10, 0.0, &p10);
+
+    let sample_avg = |path: &std::path::Path, x0: u32, y0: u32, x1: u32, y1: u32| -> [f32; 3] {
+        let img = image::open(path).unwrap().to_rgba8();
+        let mut s = [0f32; 3];
+        let mut n = 0f32;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let px = img.get_pixel(x, y);
+                s[0] += px[0] as f32;
+                s[1] += px[1] as f32;
+                s[2] += px[2] as f32;
+                n += 1.0;
+            }
+        }
+        [s[0] / n, s[1] / n, s[2] / n]
+    };
+    let cx = BAKE_SIZE / 2;
+    let cy = BAKE_SIZE / 2;
+    // Center-label sample (offset from spindle)
+    let lbl0 = sample_avg(&p00, cx - 44, cy - 16, cx - 22, cy + 16);
+    let lbl5 = sample_avg(&p05, cx - 44, cy - 16, cx - 22, cy + 16);
+    let lbl1 = sample_avg(&p10, cx - 44, cy - 16, cx - 22, cy + 16);
+    assert!(lbl0[2] > lbl0[0] + 80.0, "t=0 label must be cobalt blue: {lbl0:?}");
+    assert!(lbl1[0] > lbl1[2] + 80.0, "t=1 label must be warm crimson: {lbl1:?}");
+    assert!(lbl5[0] > lbl0[0] + 45.0 && lbl5[0] < lbl1[0] - 45.0, "t=0.5 label R not between endpoints: {lbl5:?}");
+    assert!(lbl5[2] > lbl1[2] + 45.0 && lbl5[2] < lbl0[2] - 45.0, "t=0.5 label B not between endpoints: {lbl5:?}");
+    // Linear-light blend stays brighter than naive sRGB avg (no dark gray collapse).
+    let naive_luma = 0.5 * ((lbl0[0] + lbl0[1] + lbl0[2]) / 3.0 + (lbl1[0] + lbl1[1] + lbl1[2]) / 3.0);
+    let mid_luma = (lbl5[0] + lbl5[1] + lbl5[2]) / 3.0;
+    assert!(mid_luma >= naive_luma - 4.0, "t=0.5 label collapsed dark: mid={mid_luma:.1} naive={naive_luma:.1}");
+    // Outer Pearl groove band sample must sit cleanly between endpoints across all changed channels.
+    let grv0 = sample_avg(&p00, cx - 140, cy + 70, cx - 110, cy + 100);
+    let grv5 = sample_avg(&p05, cx - 140, cy + 70, cx - 110, cy + 100);
+    let grv1 = sample_avg(&p10, cx - 140, cy + 70, cx - 110, cy + 100);
+    let dist_01: f32 = (0..3).map(|i| (grv1[i] - grv0[i]).abs()).sum();
+    assert!(dist_01 > 30.0, "expected distinct Pearl palettes: {grv0:?} vs {grv1:?}");
+    for i in 0..3 {
+        let lo = grv0[i].min(grv1[i]) - 1.5;
+        let hi = grv0[i].max(grv1[i]) + 1.5;
+        assert!(grv5[i] >= lo && grv5[i] <= hi, "t=0.5 groove ch{i} outside endpoints: {grv0:?} -> {grv5:?} -> {grv1:?}");
+    }
+    if std::env::var_os("VINYL_DUMP_CROSSFADE_DIR").is_none() {
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
 }

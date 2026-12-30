@@ -29,12 +29,12 @@
 
 <table>
   <tr>
-    <td align="center"><img src="assets/showcase/dark_holo_playing.png" width="380" alt="深色裸盘 Holo 落臂播放态与悬浮 HUD 胶囊" /><br /><sub>裸盘 <b>Holo</b> · 落臂播放态与深色 HUD 胶囊</sub></td>
-    <td align="center"><img src="assets/showcase/light_aluminum_playing.png" width="380" alt="浅色阳极铝底座落臂播放态与 OKLab 动态强调色" /><br /><sub>阳极氧化 <b>Aluminum</b> · 暖纸与 OKLab 动态强调色</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_pearl_dark.png" width="380" alt="阳极氧化 Space Gray 底座搭配 Pearl 珠光盘（深色背景）" /><br /><sub>阳极氧化 <b>Space Gray</b> · <b>Pearl</b> 珠光盘（深色）</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_pearl_light.png" width="380" alt="阳极氧化 Space Gray 底座在暖纸底色上的悬浮 HUD 胶囊" /><br /><sub>阳极氧化 <b>Space Gray</b> · 暖纸与悬浮 HUD（浅色）</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="assets/showcase/seek_timecode_playing.png" width="380" alt="播放态可展开进度条与实时 OLED 时间码" /><br /><sub>可展开 <b>进度条</b> · 实时 <code>MM:SS / MM:SS</code> 时间码</sub></td>
-    <td align="center"><img src="assets/showcase/dark_liquid_walnut_playing.png" width="380" alt="胡桃木底座播放态与液态胶材质" /><br /><sub>油润 <b>Walnut</b> · 惯性 <b>Liquid</b> 液态胶</sub></td>
+    <td align="center"><img src="assets/showcase/light_aluminum_playing.png" width="380" alt="阳极氧化 Aluminum 底座在暖纸底色上的针孔 LED 播放态" /><br /><sub>阳极氧化 <b>Aluminum</b> · 暖纸与针孔 LED（浅色）</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_holo_dark.png" width="380" alt="阳极氧化 Space Gray 底座搭配 Holo 全息盘（深色背景）" /><br /><sub>阳极氧化 <b>Space Gray</b> · <b>Holo</b> 全息盘（深色）</sub></td>
   </tr>
 </table>
 
@@ -42,10 +42,10 @@
 
 ## 核心亮点
 
-- **轻量纯原生（`6.65 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，闲时 **`0.0%` CPU / GPU**。
-- **真实质感与底座**：4 套程序化黑胶材质（`Classic` / 惯性晃动 `Liquid` / `Holo` / `Pearl`）搭配裸盘或 `Aluminum` / `Walnut` / 烟熏 `Acrylic` 底座。
-- **克制的悬停交互**：首次悬停才懒加载的悬浮胶囊，支持封面取色强调条、可展开拖拽进度条（含实时时间码）以及点击歌名唤起当前播放器。
-- **可靠的 Windows 体验**：原生 SMTC 零轮询同步、浏览器音频屏蔽、锁定穿透 + 深浅任务栏自适应托盘解锁、Explorer 重启托盘复活、拔屏自动回迁与可选便携模式。
+- **轻量纯原生（`6.68 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，闲时 **`0.0%` CPU / GPU**。
+- **真实质感与底座**：4 套程序化黑胶材质（`Classic` / 惯性晃动 `Liquid` / `Holo` / `Pearl`）搭配裸盘或 `Aluminum` / `Space Gray` / `Walnut` / 烟熏 `Acrylic` 底座。
+- **克制的悬停交互**：首次悬停才懒加载的悬浮胶囊，支持封面取色强调条、`350 ms` 线性光切歌溶图 + OKLab 高光插值、可展开拖拽进度条（含实时时间码）以及点击歌名唤起当前播放器。
+- **可靠的 Windows 体验**：原生 SMTC 零轮询同步、浏览器音频屏蔽、托盘左键一键显隐、可选全局热键、事件驱动全屏自动休眠、锁定穿透 + 深浅任务栏自适应托盘解锁、Explorer 重启托盘复活、拔屏自动回迁与可选便携模式。
 - **坚持做减法**：无桌面滚动歌词、无花哨频谱柱、无遥测与账号；内置 **Appearance Studio** 默认静音启动、关闭即彻底退出。
 
 ---
@@ -62,12 +62,12 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 ### 绿色便携 Zip
 
-1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.3.1-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.4.0-win64-portable.zip`。
 2. 解压至任意目录双击 `vinyl-widget.exe` 即可运行。*（可选：在同级新建空文件 `portable.flag`，配置将保存在 `.\data\`。）*
 
 > **Windows SmartScreen 提示：** 发行包由 GitHub Actions 从公开源码自动编译，未购买商业 EV 代码签名证书。首次启动若出现拦截提示，可先核对 `SHA256SUMS.txt`，再点击 **更多信息 → 仍要运行**：
 > ```powershell
-> Get-FileHash .\VinylStudio-v0.3.1-win64-portable.zip -Algorithm SHA256
+> Get-FileHash .\VinylStudio-v0.4.0-win64-portable.zip -Algorithm SHA256
 > ```
 
 **系统要求：** Windows 10/11（x64），支持 DirectX 12 与 DirectComposition。仅在打开 **Appearance Studio...** 时需要 Microsoft Edge WebView2 Runtime。
@@ -80,7 +80,7 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 | 播放器 | 封面与歌名 | 播放 / 暂停 / 切歌 | 进度与拖拽 Seek | 点击歌名切回 | 验证状态 |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **网易云音乐** | 支持（`135×135` JPEG） | 支持 | 否（上游返回 `end=0` / `can_seek=false`） | 支持 | 已真机实测（`v0.3.1`） |
+| **网易云音乐** | 支持（`135×135` JPEG） | 支持 | 否（上游返回 `end=0` / `can_seek=false`） | 支持 | 已真机实测（`v0.4.0`） |
 | **Spotify** | 支持 | 支持 | 预期支持（SMTC 标准） | 支持 | 已映射 UWP AUMID |
 | **Apple Music（Win11）** | 支持 | 支持 | 预期支持（SMTC 标准） | 预期支持 | 已映射友好名 |
 | **Edge / Chrome / Firefox / Brave** | 视网页而定 | 支持 | 视网页而定 | 不冷启动浏览器 | 支持在 `Media Source` 一键屏蔽 |
@@ -98,8 +98,17 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 | 缩放尺寸（`160–520 px` 逻辑像素） | 悬停 + `Ctrl + 滚轮`（或右键 `Size`） |
 | 拖拽跳转进度 *（音源支持时）* | 悬停 HUD 底部进度条并拖动 |
 | 唤起当前播放器 | 点击 HUD 歌名区域 |
+| 显示 / 隐藏挂件 | 左键单击托盘图标、右键 `Hide Widget` 或自定义 `toggle_hotkey` |
 | 锁定鼠标穿透 | 右键 → `Lock Click-Through`（通过托盘图标解锁） |
+| 全屏自动休眠 | 右键 → `Auto-Hide in Fullscreen`（默认开启） |
 | 打开静音外观展厅 | 右键 → `Appearance Studio...` |
+
+> **全屏自动休眠与可选全局热键说明：**
+> - **Auto-Hide in Fullscreen** 基于零轮询 `ABN_FULLSCREENAPP` + `SHQueryUserNotificationState`，在全屏游戏、浏览器 `F11` 全屏视频及系统演示模式时自动隐藏并停帧（`0%` CPU/GPU；多屏下为整机级退让，若希望副屏保持显示可在菜单中取消勾选）。它**不会**在 Zoom / Teams / Discord / 腾讯会议的**窗口化共享屏幕**时自动隐藏，此类场景请使用**托盘左键单击**或自定义全局热键一键隐身。
+> - **可选全局热键**（`toggle_hotkey`）默认 `null`，绝不默认占用任何系统快捷键。如需开启，可在 `widget.json` 中添加带修饰键的组合（拒绝无修饰键的裸键）：
+>   ```json
+>   "toggle_hotkey": "Ctrl+Alt+Shift+V"
+>   ```
 
 ---
 
@@ -107,18 +116,18 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 实测于 Windows 11 真实桌面（`2560×1440 @ 240 Hz`、`120 DPI / 1.25×`、`Intel(R) UHD Graphics` DX12）。完整报告：[`bench/V031_REPORT.md`](bench/V031_REPORT.md) 与 [`bench/bench1b-desktop/BENCH1B_REPORT.md`](bench/bench1b-desktop/BENCH1B_REPORT.md)。
 
-### `v0.3.1` 常驻挂件（`325×325` 物理像素 · `Holo`）
+### `v0.4.0` 常驻挂件（`325×325` 物理像素 · `Holo`）
 
 | 指标 | 闲置态（未悬停） | HUD 显示 → 隐藏 8s 后 |
 | :--- | :---: | :---: |
-| 主程序体积（`vinyl-widget.exe`） | **`6.65 MiB`**（`6,968,320 B`） | — |
+| 主程序体积（`vinyl-widget.exe`） | **`6.68 MiB`**（`7,003,648 B`） | — |
 | 进程数 / WebView2 DLL | **`1`** / **`0`** | **`1`** / **`0`** |
-| 独占物理内存（Private WS） | **`97.25 MB`** | `96.85 → 100.49 MB`（`+3.64 MB`） |
-| 核显共享显存（Shared VRAM） | **`82.22 MB`** | `81.72 → 81.72 MB`（**`+0.00 MB`**） |
+| 独占物理内存（Private WS） | **`97.31 MB`** | `97.55 → 101.02 MB`（`+3.47 MB`） |
+| 核显共享显存（Shared VRAM） | **`82.22 MB`** | `82.09 → 82.09 MB`（**`+0.00 MB`**） |
 | 单核 CPU % / GPU 3D % | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
 
 > **为什么空载也有 ~97 MB 内存 / ~82 MB 共享显存？**
-> 自有纹理、Mipmap 与懒分配流体 FBO 合计 **`< 4 MB`**；其余为 Windows DX12 运行时、Intel 用户态驱动与 DirectComposition 交换链的固有底座。
+> 自有纹理、Mipmap 与懒分配流体 FBO 合计 **`< 4 MB`**；首次切歌时会按需懒分配 `1.31 MiB`（`512×512` 3-mip）跨帧溶图纹理（启动/未切歌 `+0.00 MB`，DX12 堆子分配实测净增 `~0.2 MB`）。其余为 Windows DX12 运行时、Intel 用户态驱动与 DirectComposition 交换链的固有底座。
 
 ### 同机架构决胜局（`Bench 1b` · `512×512`）
 
@@ -133,11 +142,11 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 <details>
 <summary><strong>技术实现细节（Win32 / DX12 / OKLab）</strong></summary>
 
-- **DirectComposition 交换链**：`DxgiFromVisual` + `WS_EX_NOREDIRECTIONBITMAP` + `PreMultiplied` 非 sRGB `Bgra8Unorm`（`desired_maximum_frame_latency = 1`），全局左上 `10:30` 光源、`fwidth(r)` 抗摩尔纹各向异性沟槽、线性光 Alpha 加权 Mipmap 与懒分配 `160×160 R16Float` 流体模拟。
+- **DirectComposition 交换链**：`DxgiFromVisual` + `WS_EX_NOREDIRECTIONBITMAP` + `PreMultiplied` 非 sRGB `Bgra8Unorm`（`desired_maximum_frame_latency = 1`），全局左上 `10:30` 光源、`fwidth(r)` 抗摩尔纹各向异性沟槽、线性光 Alpha 加权 Mipmap、懒分配 `160×160 R16Float` 流体模拟与按需懒分配 `1.31 MiB`（`512×512` 3-mip）线性光切歌溶图 + OKLab 高光插值。
 - **零成本伴随 HUD**：首次悬停才创建的分层 Win32 窗，强制纯软件 Direct2D + 灰度 DirectWrite（无 ClearType 透明彩边、无 D3D11/DXGI 硬件设备）；隐藏即销毁定时器归零。
 - **感知色彩与对比度**：`32×32` 封面采样 `< 0.35 ms` 提取 OKLab 色盘；动态强调色恒定色相二分压入 sRGB 色域，并通过 WCAG 对比度校验（深色 `#14161D` `≥ 4.5:1`，浅色 `#FAF8F5` `≥ 3.8:1`）。
-- **安全系统集成**：严格过滤 `EnumWindows` + `IApplicationActivationManager`（零 `AttachThreadInput`）；`TaskbarCreated` 幂等复活托盘；`Shell_TrayWnd` DPI + `SystemUsesLightTheme` 直通 BGRA 托盘图标；`ScaleFactorChanged` 比例拖拽重锚定、`WM_DISPLAYCHANGE` 拔屏回迁、`WM_POWERBROADCAST` 休眠停复帧。
-- **双进程物理隔离**：可选的 `vinyl-studio-host.exe`（`583.0 KiB`）编译期嵌入 Web Studio `dist/`，独立运行 WebView2，关窗即完全退净，绝不污染常驻挂件。
+- **安全系统集成**：严格过滤 `EnumWindows` + `IApplicationActivationManager`（零 `AttachThreadInput`）；`TaskbarCreated` 幂等复活托盘与 AppBar；`ABN_FULLSCREENAPP` + `SetWinEventHook(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)` 全屏自动休眠；可选 `RegisterHotKey`（强制 `MOD_NOREPEAT`，拒绝裸键）；`Shell_TrayWnd` DPI + `SystemUsesLightTheme` 直通 BGRA 托盘图标；`ScaleFactorChanged` 比例拖拽重锚定、`WM_DISPLAYCHANGE` 拔屏回迁、`WM_POWERBROADCAST` 休眠停复帧。
+- **双进程物理隔离**：可选的 `vinyl-studio-host.exe`（`585.5 KiB`）编译期嵌入 Web Studio `dist/`，独立运行 WebView2，关窗即完全退净，绝不污染常驻挂件。
 
 </details>
 

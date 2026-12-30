@@ -58,6 +58,7 @@ pub enum PlinthKind {
     Aluminum,
     Walnut,
     Acrylic,
+    SpaceGray,
 }
 
 impl Default for PlinthKind {
@@ -73,6 +74,7 @@ impl PlinthKind {
             Self::Aluminum => 1,
             Self::Walnut => 2,
             Self::Acrylic => 3,
+            Self::SpaceGray => 4,
         }
     }
 
@@ -114,6 +116,10 @@ impl SpeedPreset {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetConfig {
@@ -128,6 +134,10 @@ pub struct WidgetConfig {
     pub adaptive_30fps: bool,
     pub show_hover_hud: bool,
     pub hud_dynamic_accent: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_fullscreen: bool,
+    #[serde(default)]
+    pub toggle_hotkey: Option<String>,
     pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
     #[serde(flatten)]
@@ -148,6 +158,8 @@ impl Default for WidgetConfig {
             adaptive_30fps: true,
             show_hover_hud: true,
             hud_dynamic_accent: true,
+            auto_hide_fullscreen: true,
+            toggle_hotkey: None,
             pinned_source: None,
             ignored_sources: Vec::new(),
             extra: serde_json::Map::new(),

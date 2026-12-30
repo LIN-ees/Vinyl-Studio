@@ -14,8 +14,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use sync::{
-    finish_widget_to_web, merge_sync_fields, normalize_speed, notify_widget, plinth_widget_to_web,
-    read_sync_fields, widget_config_path, SyncFields, STUDIO_WND_CLASS, SYNC_MSG_NAME,
+    finish_widget_to_web, merge_sync_fields_guarded, normalize_speed, notify_widget,
+    plinth_widget_to_web, read_sync_fields, widget_config_path, SyncFields, STUDIO_WND_CLASS,
+    SYNC_MSG_NAME,
 };
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
@@ -65,6 +66,7 @@ struct HostState {
     first_frame_sent: bool,
     hwnd: Option<HWND>,
     self_test_fired: bool,
+    last_web_plinth: String,
 }
 
 fn attach_parent_console_if_cli() {
@@ -226,6 +228,9 @@ fn update_bounds(hwnd: HWND) {
 fn push_widget_config_to_web() {
     let Some(cfg_path) = CFG_PATH.get() else { return };
     let fields = read_sync_fields(cfg_path);
+    with_host_state(|st| {
+        st.borrow_mut().last_web_plinth = fields.plinth.clone();
+    });
     let json = serde_json::json!({
         "type": "widget_config",
         "finish": fields.finish,
@@ -400,8 +405,14 @@ fn handle_web_message(raw: &str, t_start: Instant, state: &Rc<RefCell<HostState>
                 .map(normalize_speed)
                 .unwrap_or("ambient")
                 .to_string();
+            let plinth_changed = {
+                let mut g = state.borrow_mut();
+                let changed = plinth != g.last_web_plinth;
+                g.last_web_plinth = plinth.clone();
+                changed
+            };
             let fields = SyncFields { finish, plinth, speed_preset };
-            if let Err(e) = merge_sync_fields(cfg_path, &fields) {
+            if let Err(e) = merge_sync_fields_guarded(cfg_path, &fields, plinth_changed) {
                 emit(&format!("STUDIO_SYNC_ERR={e}"));
                 return;
             }
@@ -688,6 +699,7 @@ fn main() {
 
     // 3. Inject initial widget config before Navigate for zero-flash hydration
     let init_fields = read_sync_fields(&cfg_path);
+    state.borrow_mut().last_web_plinth = init_fields.plinth.clone();
     let init_json = serde_json::json!({
         "finish": init_fields.finish,
         "plinth": init_fields.plinth,

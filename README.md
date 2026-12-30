@@ -29,12 +29,12 @@
 
 <table>
   <tr>
-    <td align="center"><img src="assets/showcase/dark_holo_playing.png" width="380" alt="Dark naked Holo vinyl playing with hover HUD pill" /><br /><sub>Naked <b>Holo</b> · Playing with Hover HUD Pill (Dark)</sub></td>
-    <td align="center"><img src="assets/showcase/light_aluminum_playing.png" width="380" alt="Light anodized aluminum plinth playing with OKLab dynamic accent" /><br /><sub>Anodized <b>Aluminum</b> · Warm Paper &amp; OKLab Accent (Light)</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_pearl_dark.png" width="380" alt="Anodized Space Gray plinth with Pearl finish on dark backdrop" /><br /><sub>Anodized <b>Space Gray</b> · <b>Pearl</b> Finish (Dark)</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_pearl_light.png" width="380" alt="Anodized Space Gray plinth on warm paper with hover HUD pill" /><br /><sub>Anodized <b>Space Gray</b> · Warm Paper &amp; Hover HUD (Light)</sub></td>
   </tr>
   <tr>
-    <td align="center"><img src="assets/showcase/seek_timecode_playing.png" width="380" alt="Playing vinyl with expandable seek bar and live OLED timecode" /><br /><sub>Expandable <b>Seek Bar</b> · Live <code>MM:SS / MM:SS</code> Timecode</sub></td>
-    <td align="center"><img src="assets/showcase/dark_liquid_walnut_playing.png" width="380" alt="Walnut plinth playing with Liquid finish" /><br /><sub>Satin <b>Walnut</b> · Inertial <b>Liquid</b> Finish</sub></td>
+    <td align="center"><img src="assets/showcase/light_aluminum_playing.png" width="380" alt="Anodized Aluminum plinth on warm paper with pinhole LED" /><br /><sub>Anodized <b>Aluminum</b> · Warm Paper &amp; Pinhole LED (Light)</sub></td>
+    <td align="center"><img src="assets/showcase/space_gray_holo_dark.png" width="380" alt="Anodized Space Gray plinth with Holo finish on dark backdrop" /><br /><sub>Anodized <b>Space Gray</b> · <b>Holo</b> Finish (Dark)</sub></td>
   </tr>
 </table>
 
@@ -42,10 +42,10 @@
 
 ## Highlights
 
-- **Featherweight Native Widget (`6.65 MiB`)**: Runs as a single Rust + DirectX 12 process with **zero** bundled WebView2/Electron runtime and **`0.0%` idle CPU / GPU**.
-- **Tactile Finishes & Plinths**: Switch between `Classic`, inertial `Liquid` (sloshes when dragged), `Holo`, and `Pearl` — naked or seated on `Aluminum`, `Walnut`, or smoked `Acrylic`.
-- **Smart Hover Controls**: A calm, lazy-loaded hover pill displays track info, artwork-matched accent color, expandable seek scrubbing with live timecode, and click-title-to-focus player.
-- **Built for Everyday Windows**: Automatic SMTC sync, browser-tab blocking, click-through lock with adaptive high-DPI tray unlock, Explorer-restart recovery, off-screen monitor rescue, and optional portable mode.
+- **Featherweight Native Widget (`6.68 MiB`)**: Runs as a single Rust + DirectX 12 process with **zero** bundled WebView2/Electron runtime and **`0.0%` idle CPU / GPU**.
+- **Tactile Finishes & Plinths**: Switch between `Classic`, inertial `Liquid` (sloshes when dragged), `Holo`, and `Pearl` — naked or seated on `Aluminum`, `Space Gray`, `Walnut`, or smoked `Acrylic`.
+- **Smart Hover Controls**: A calm, lazy-loaded hover pill displays track info, artwork-matched accent color, smooth `350 ms` linear-light track-switch dissolve with OKLab highlight interpolation, expandable seek scrubbing with live timecode, and click-title-to-focus player.
+- **Built for Everyday Windows**: Automatic SMTC sync, browser-tab blocking, tray left-click show/hide, opt-in global hotkey, event-driven fullscreen auto-sleep, click-through lock with adaptive high-DPI tray unlock, Explorer-restart recovery, off-screen monitor rescue, and optional portable mode.
 - **Restrained by Design**: No scrolling lyrics, no flashy spectrum bars, no telemetry, no accounts, and a muted-by-default **Appearance Studio** that exits cleanly when closed.
 
 ---
@@ -62,12 +62,12 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 ### Portable Zip
 
-1. Download `VinylStudio-v0.3.1-win64-portable.zip` from [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest).
+1. Download `VinylStudio-v0.4.0-win64-portable.zip` from [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest).
 2. Extract anywhere and run `vinyl-widget.exe`. *(Optional: create an empty `portable.flag` beside it to store settings in `.\data\`.)*
 
 > **Windows SmartScreen note:** Release binaries are built automatically by GitHub Actions from public source without a commercial EV code-signing certificate. If SmartScreen warns on first launch, verify the hash below against `SHA256SUMS.txt` and click **More info → Run anyway**.
 > ```powershell
-> Get-FileHash .\VinylStudio-v0.3.1-win64-portable.zip -Algorithm SHA256
+> Get-FileHash .\VinylStudio-v0.4.0-win64-portable.zip -Algorithm SHA256
 > ```
 
 **Requirements:** Windows 10/11 (x64) with DirectX 12 & DirectComposition. Microsoft Edge WebView2 Runtime is only needed when opening **Appearance Studio...**.
@@ -80,7 +80,7 @@ Vinyl Studio tracks any player implementing Windows **SMTC** with zero polling. 
 
 | Player | Artwork & Metadata | Play / Pause / Skip | Timeline & Seek | Click-to-Focus | Verification |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **NetEase Cloud Music** | Yes (`135×135` JPEG) | Yes | No (`end = 0`, `can_seek = false` upstream) | Yes | Live-verified (`v0.3.1`) |
+| **NetEase Cloud Music** | Yes (`135×135` JPEG) | Yes | No (`end = 0`, `can_seek = false` upstream) | Yes | Live-verified (`v0.4.0`) |
 | **Spotify** | Yes | Yes | Expected (SMTC standard) | Yes | Allowlisted UWP AUMID |
 | **Apple Music (Win11)** | Yes | Yes | Expected (SMTC standard) | Expected | Friendly name mapped |
 | **Edge / Chrome / Firefox / Brave** | Varies by site | Yes | Varies by site | Safe no-launch | Blockable via **Media Source** |
@@ -98,8 +98,17 @@ Vinyl Studio tracks any player implementing Windows **SMTC** with zero polling. 
 | Resize (`160–520 px` logical) | Hover + `Ctrl + Mouse Wheel` (or `Size` menu) |
 | Seek track *(when supported)* | Hover bottom progress bar on HUD pill and drag |
 | Focus active player | Click track title on HUD pill |
+| Show / Hide widget | Left-click system tray icon, `Hide Widget`, or opt-in `toggle_hotkey` |
 | Lock click-through | Right-click → `Lock Click-Through` (unlock via system tray icon) |
+| Fullscreen auto-sleep | Right-click → `Auto-Hide in Fullscreen` (default on) |
 | Open muted material gallery | Right-click → `Appearance Studio...` |
+
+> **Fullscreen Auto-Sleep & Opt-In Hotkey notes:**
+> - **Auto-Hide in Fullscreen** uses `ABN_FULLSCREENAPP` + `SHQueryUserNotificationState` with zero polling to hide and pause rendering (`0%` CPU/GPU) during fullscreen games, `F11` fullscreen browser video, and system presentation mode (machine-wide on multi-monitor setups; toggle off in the menu to keep visible on a secondary screen). It does **not** detect windowed screen sharing in Zoom, Teams, Discord, or Tencent Meeting — use **tray left-click** or an opt-in hotkey instead.
+> - **Opt-In Global Hotkey** (`toggle_hotkey`) defaults to `null` (never hijacks system shortcuts). To enable, add a modifier combo in `widget.json` (bare keys without modifiers are rejected):
+>   ```json
+>   "toggle_hotkey": "Ctrl+Alt+Shift+V"
+>   ```
 
 ---
 
@@ -107,18 +116,18 @@ Vinyl Studio tracks any player implementing Windows **SMTC** with zero polling. 
 
 Measured on a real Windows 11 desktop (`2560×1440 @ 240 Hz`, `120 DPI / 1.25×`, `Intel(R) UHD Graphics` DX12). Full logs: [`bench/V031_REPORT.md`](bench/V031_REPORT.md) and [`bench/bench1b-desktop/BENCH1B_REPORT.md`](bench/bench1b-desktop/BENCH1B_REPORT.md).
 
-### `v0.3.1` Resident Widget (`325×325` physical · `Holo`)
+### `v0.4.0` Resident Widget (`325×325` physical · `Holo`)
 
 | Metric | Idle (unhovered) | After HUD Show → Hide (8s) |
 | :--- | :---: | :---: |
-| Executable size (`vinyl-widget.exe`) | **`6.65 MiB`** (`6,968,320 B`) | — |
+| Executable size (`vinyl-widget.exe`) | **`6.68 MiB`** (`7,003,648 B`) | — |
 | Processes / WebView2 DLLs | **`1`** / **`0`** | **`1`** / **`0`** |
-| Private Working Set | **`97.25 MB`** | `96.85 → 100.49 MB` (`+3.64 MB`) |
-| Shared VRAM (iGPU) | **`82.22 MB`** | `81.72 → 81.72 MB` (**`+0.00 MB`**) |
+| Private Working Set | **`97.31 MB`** | `97.55 → 101.02 MB` (`+3.47 MB`) |
+| Shared VRAM (iGPU) | **`82.22 MB`** | `82.09 → 82.09 MB` (**`+0.00 MB`**) |
 | CPU (single-core avg) / GPU 3D % | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
 
 > **Why ~97 MB Private WS / ~82 MB Shared VRAM?**
-> App-owned textures, mipmaps, and lazy fluid buffers occupy **`< 4 MB`**. The remaining footprint is the inherent Windows DX12 runtime + Intel user-mode driver + DirectComposition swapchain baseline.
+> App-owned textures, mipmaps, and lazy fluid buffers occupy **`< 4 MB`**. On first track cover change, the optional `1.31 MiB` (`512×512` 3-mip) crossfade texture is lazily allocated (`+0.00 MB` on boot/idle; empirical DX12 heap suballocation net delta `~0.2 MB`). The remaining footprint is the inherent Windows DX12 runtime + Intel user-mode driver + DirectComposition swapchain baseline.
 
 ### Architecture Showdown (`Bench 1b` · `512×512` · Same Machine)
 
@@ -133,11 +142,11 @@ Measured on a real Windows 11 desktop (`2560×1440 @ 240 Hz`, `120 DPI / 1.25×`
 <details>
 <summary><strong>Under the Hood: Win32 / DX12 / OKLab Engineering</strong></summary>
 
-- **DirectComposition Swapchain**: Uses `DxgiFromVisual` + `WS_EX_NOREDIRECTIONBITMAP` + `PreMultiplied` non-sRGB `Bgra8Unorm` with `desired_maximum_frame_latency = 1`, unified top-left `10:30` key lighting, `fwidth(r)` anti-moiré anisotropic grooves, linear-light alpha-weighted mipmaps, and a lazy-allocated `160×160 R16Float` inertial fluid simulation.
+- **DirectComposition Swapchain**: Uses `DxgiFromVisual` + `WS_EX_NOREDIRECTIONBITMAP` + `PreMultiplied` non-sRGB `Bgra8Unorm` with `desired_maximum_frame_latency = 1`, unified top-left `10:30` key lighting, `fwidth(r)` anti-moiré anisotropic grooves, linear-light alpha-weighted mipmaps, a lazy-allocated `160×160 R16Float` inertial fluid simulation, and a lazy-allocated `1.31 MiB` (`512×512` 3-mip) linear-light track crossfade texture with OKLab highlight interpolation.
 - **Zero-Cost Companion HUD**: Lazy-initialized layered Win32 window rendered via pure-software Direct2D (`D2D1_RENDER_TARGET_TYPE_SOFTWARE`) and grayscale DirectWrite (no ClearType alpha holes, no D3D11/DXGI hardware device); timers stop completely when hidden.
 - **Perceptual Color & Contrast**: `32×32` cover sampling extracts OKLab palettes in `< 0.35 ms`; dynamic HUD accents binary-search sRGB gamut bounds without hue shift and verify WCAG contrast (`≥ 4.5:1` dark `#14161D`, `≥ 3.8:1` light `#FAF8F5`).
-- **Safe OS Integration**: Filtered `EnumWindows` (`GW_OWNER`, `WS_EX_TOOLWINDOW`, `DWMWA_CLOAKED`) + `IApplicationActivationManager` with zero `AttachThreadInput`; `TaskbarCreated` idempotent tray recreation; `Shell_TrayWnd` DPI + `SystemUsesLightTheme` straight-BGRA tray icon; `ScaleFactorChanged` proportional drag re-anchoring; `WM_DISPLAYCHANGE` off-screen rescue; `WM_POWERBROADCAST` suspend/resume render gating.
-- **Process Isolation**: Optional `vinyl-studio-host.exe` (`583.0 KiB`) embeds the Web Studio `dist/` at build time and runs WebView2 in a separate process that exits cleanly on close — never polluting `vinyl-widget.exe`.
+- **Safe OS Integration**: Filtered `EnumWindows` (`GW_OWNER`, `WS_EX_TOOLWINDOW`, `DWMWA_CLOAKED`) + `IApplicationActivationManager` with zero `AttachThreadInput`; `TaskbarCreated` idempotent tray & AppBar recreation; `ABN_FULLSCREENAPP` + `SetWinEventHook(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)` fullscreen auto-sleep; opt-in `RegisterHotKey` with `MOD_NOREPEAT` (rejects bare keys); `Shell_TrayWnd` DPI + `SystemUsesLightTheme` straight-BGRA tray icon; `ScaleFactorChanged` proportional drag re-anchoring; `WM_DISPLAYCHANGE` off-screen rescue; `WM_POWERBROADCAST` suspend/resume render gating.
+- **Process Isolation**: Optional `vinyl-studio-host.exe` (`585.5 KiB`) embeds the Web Studio `dist/` at build time and runs WebView2 in a separate process that exits cleanly on close — never polluting `vinyl-widget.exe`.
 
 </details>
 

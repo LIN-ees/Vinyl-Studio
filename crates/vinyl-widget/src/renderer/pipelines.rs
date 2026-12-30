@@ -307,6 +307,7 @@ pub(crate) fn create_disc_bgl(
             tex_entry(4),
             samp_entry(5),
             tex_entry(6),
+            tex_entry(7),
         ],
     });
     let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

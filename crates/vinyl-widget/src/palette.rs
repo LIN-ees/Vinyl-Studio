@@ -130,6 +130,44 @@ impl VinylPalette {
             1.0,
         ]
     }
+
+    pub fn lerp_oklab(from: Self, to: Self, t: f32) -> Self {
+        let k = t.clamp(0.0, 1.0);
+        if k <= 0.0 {
+            return from;
+        }
+        if k >= 1.0 {
+            return to;
+        }
+        Self {
+            base_tint: lerp_oklab_srgb(from.base_tint, to.base_tint, k),
+            swirl_accent: lerp_oklab_srgb(from.swirl_accent, to.swirl_accent, k),
+            rim_highlight: lerp_oklab_srgb(from.rim_highlight, to.rim_highlight, k),
+        }
+    }
+}
+
+#[inline]
+pub fn smoothstep01(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// Perceptual OKLab interpolation between two sRGB triples with gamut-safe chroma clamping.
+pub fn lerp_oklab_srgb(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    let k = t.clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return a;
+    }
+    if k >= 1.0 {
+        return b;
+    }
+    let la = rgb_to_oklab(a[0], a[1], a[2]);
+    let lb = rgb_to_oklab(b[0], b[1], b[2]);
+    let big_l = la[0] + (lb[0] - la[0]) * k;
+    let oa = la[1] + (lb[1] - la[1]) * k;
+    let ob = la[2] + (lb[2] - la[2]) * k;
+    clamp_chroma_to_srgb_gamut(big_l, oa, ob)
 }
 
 #[inline]

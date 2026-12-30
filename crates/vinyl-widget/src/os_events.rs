@@ -220,23 +220,26 @@ impl WidgetApp {
     pub(crate) fn handle_power_state(&mut self, suspended: bool) {
         self.system_suspended = suspended;
         if suspended {
-            if let Some(ref mut h) = self.hud {
-                h.hide_immediately();
-            }
-            self.cancel_drag(true);
             emit("POWER_SUSPENDED=true");
+            self.sync_visibility();
         } else {
             let now = Instant::now();
             self.last_step = now;
             self.next_frame = now;
             emit("POWER_RESUMED=true");
-            self.handle_display_changed();
+            self.sync_visibility();
+            if self.currently_visible {
+                self.handle_display_changed();
+            }
         }
     }
 
     pub(crate) fn handle_taskbar_created(&mut self) {
         if let Some(ref mut tray) = self.tray {
             tray.recreate();
+        }
+        if let Some(ref mut g) = self.fs_guard {
+            g.re_register_appbar();
         }
     }
 }

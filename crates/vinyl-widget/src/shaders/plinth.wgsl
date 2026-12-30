@@ -1,4 +1,4 @@
-// Procedural turntable plinth shader (`Aluminum`, `Walnut`, `Smoked Acrylic`).
+// Procedural turntable plinth shader (`Aluminum`, `Walnut`, `Smoked Acrylic`, `Space Gray`).
 // Sized to half_extents = 0.845, corner_r = 0.090 with natural bottom-right 10:30 drop shadow
 // fading to alpha = 0 by 0.958 (< 1.0 -> ~7px zero-alpha safety margin at 325x325!).
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -25,6 +25,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let half_ext = vec2<f32>(0.755, 0.755); // outer edge at 0.755 + 0.090 = 0.845
   let corner_r = 0.090;
   let d = sd_round_box(p, half_ext, corner_r);
+  let px_ndc = max(fwidth(d), 0.002); // uniform control flow before branch!
 
   // Analytical 10:30 Gaussian CDF shadow matching HUD (max reach 0.845+0.032-0.012+0.088 = 0.953 < 1.0).
   // At HUD top border (11 DIP = 0.085 NDC below 0.845), residual alpha is < 1/255.
@@ -40,14 +41,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let win = wt * wt * (3.0 - 2.0 * wt);
     let x = d_sh / sh_sigma;
     let cdf = 0.5 * (1.0 - tanh(0.79788456 * x * (1.0 + 0.044715 * x * x)));
-    let peak = select(select(0.26, 0.34, u.plinth_id == 2), 0.24, u.plinth_id == 1);
+    let peak = select(
+      select(select(0.26, 0.24, u.plinth_id == 4), 0.34, u.plinth_id == 2),
+      0.24,
+      u.plinth_id == 1
+    );
     sh_a = clamp(peak * cdf * win, 0.0, 1.0);
   }
   // Dark-wallpaper-safe shadow tints (strictly <= #12141A so zero glow on dark desktops,
   // while preserving warm-umber tendency on #EFECE6 light paper):
-  // Aluminum: rgb(18,14,10) | Walnut: rgb(16,11,8) | Smoked Acrylic: cool charcoal rgb(6,7,9)
+  // Aluminum: rgb(18,14,10) | Walnut: rgb(16,11,8) | Space Gray: rgb(14,12,10) | Acrylic: rgb(6,7,9)
   let sh_col = select(
-    select(vec3<f32>(0.024, 0.027, 0.035), vec3<f32>(0.063, 0.043, 0.031), u.plinth_id == 2),
+    select(
+      select(vec3<f32>(0.024, 0.027, 0.035), vec3<f32>(0.055, 0.047, 0.039), u.plinth_id == 4),
+      vec3<f32>(0.063, 0.043, 0.031),
+      u.plinth_id == 2
+    ),
     vec3<f32>(0.071, 0.055, 0.039),
     u.plinth_id == 1
   );
@@ -72,6 +81,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       col = mix(vec3<f32>(0.858, 0.872, 0.892), vec3<f32>(0.728, 0.750, 0.785), diag) * brush + grain * 0.7;
       col = col + vec3<f32>(0.96, 0.97, 0.99) * rim_soft * tl_edge * 0.065;
       col = col * (1.0 - rim_soft * br_edge * 0.10);
+      // Strictly interior ~0.5-1px warm-gray AO rim (never expands outside d=0 -> zero halo on dark walls)
+      let inner_rim = smoothstep(-px_ndc * 1.65, -px_ndc * 0.18, d);
+      col = mix(col, vec3<f32>(0.157, 0.137, 0.110), inner_rim * 0.145);
     } else if (u.plinth_id == 2) {
       // Satin oiled Walnut with domain-warped vertical grain
       let w_warp = fbm4(p * vec2<f32>(5.5, 1.6));
@@ -80,6 +92,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
       col = mix(wood * 1.14, wood * 0.76, diag) + grain * 0.7;
       col = col + vec3<f32>(0.95, 0.78, 0.58) * rim_mask * tl_edge * 0.18;
       col = col * (1.0 - rim_mask * br_edge * 0.22);
+    } else if (u.plinth_id == 4) {
+      // Brushed anodized Space Gray aluminum: bright 10:30 cool silver-gray (#797E87) -> #40444A shaded corner
+      let br1 = vnoise(vec2<f32>(p.x * 11.0, p.y * 260.0)) - 0.5;
+      let br2 = vnoise(vec2<f32>(p.x * 26.0, p.y * 540.0)) - 0.5;
+      let brush = 1.0 + (br1 * 0.048 + br2 * 0.026);
+      let sheen = exp(-pow((p.x + p.y) * 1.15 - 0.14, 2.0) * 1.9) * 0.055;
+      col = (mix(vec3<f32>(0.475, 0.495, 0.528), vec3<f32>(0.245, 0.260, 0.285), diag) + vec3<f32>(sheen)) * brush + grain * 0.35;
+      // Crisp ~1px CNC chamfer highlight along 10:30 (strictly interior, zero outer halo)
+      let cnc_edge = smoothstep(-px_ndc * 2.2, -px_ndc * 0.45, d) * (1.0 - smoothstep(-px_ndc * 0.35, px_ndc * 0.15, d));
+      let tl_sharp = pow(tl_edge, 1.35);
+      col = mix(col, vec3<f32>(0.71, 0.735, 0.77), cnc_edge * tl_sharp * 0.84);
+      let bevel_shade = smoothstep(-0.016, -0.0015, d);
+      col = col * (1.0 - bevel_shade * br_edge * 0.24);
     } else {
       // Restrained Smoked Translucent Acrylic (no DComp backdrop blur -> clean low-cost glass edge)
       col = mix(vec3<f32>(0.19, 0.21, 0.26), vec3<f32>(0.08, 0.095, 0.125), diag) + grain * 1.1;
@@ -106,28 +131,53 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     for (var i = 0; i < 4; i = i + 1) {
       let rel = p - corners[i];
       let ds = length(rel) - 0.020;
-      if (ds < 0.004) {
-        let sa = 1.0 - smoothstep(-0.002, 0.002, ds);
-        let lit = 0.5 + 0.5 * dot(normalize(rel + vec2<f32>(1e-5)), key_xy);
-        var sc = select(
-          mix(vec3<f32>(0.16, 0.17, 0.20), vec3<f32>(0.42, 0.44, 0.48), lit),
-          mix(vec3<f32>(0.42, 0.44, 0.48), vec3<f32>(0.78, 0.80, 0.84), lit),
-          u.plinth_id == 1
-        );
-        let rot = vec2<f32>(rel.x * 0.707 + rel.y * 0.707, -rel.x * 0.707 + rel.y * 0.707);
-        let slot = (1.0 - smoothstep(0.0018, 0.0032, abs(rot.y))) * step(abs(rot.x), 0.013);
-        sc = mix(sc, sc * 0.34, slot);
-        col = mix(col, sc, sa);
+      if (ds < 0.0055) {
+        if (u.plinth_id == 4) {
+          // Crisp dark countersink pocket around machined screw head
+          let pocket = (1.0 - smoothstep(0.0005, 0.0045, ds)) * smoothstep(-0.0025, 0.0008, ds);
+          col = col * (1.0 - pocket * 0.52);
+        }
+        if (ds < 0.0035) {
+          let sa = 1.0 - smoothstep(-0.002, 0.002, ds);
+          let lit = 0.5 + 0.5 * dot(normalize(rel + vec2<f32>(1e-5)), key_xy);
+          var sc = select(
+            select(
+              mix(vec3<f32>(0.16, 0.17, 0.20), vec3<f32>(0.42, 0.44, 0.48), lit),
+              mix(vec3<f32>(0.24, 0.255, 0.28), vec3<f32>(0.72, 0.75, 0.79), lit),
+              u.plinth_id == 4
+            ),
+            mix(vec3<f32>(0.42, 0.44, 0.48), vec3<f32>(0.78, 0.80, 0.84), lit),
+            u.plinth_id == 1
+          );
+          let rot = vec2<f32>(rel.x * 0.707 + rel.y * 0.707, -rel.x * 0.707 + rel.y * 0.707);
+          let slot = (1.0 - smoothstep(0.0018, 0.0032, abs(rot.y))) * step(abs(rot.x), 0.013);
+          let slot_mul = select(0.34, 0.28, u.plinth_id == 4);
+          sc = mix(sc, sc * slot_mul, slot);
+          col = mix(col, sc, sa);
+        }
       }
     }
 
-    // Bottom-left miniature warm-amber status LED (aligned with Dieter Rams / TE industrial cue)
+    // Bottom-left miniature warm-amber status LED (physical recessed socket + zero-additive pinhole jewel)
     let led_pos = vec2<f32>(-0.675, -0.680);
-    let led_d = length(p - led_pos);
-    let led_core = 1.0 - smoothstep(0.009, 0.014, led_d);
-    let led_halo = (1.0 - smoothstep(0.010, 0.044, led_d)) * u.is_playing * 0.42;
-    let led_col = mix(vec3<f32>(0.26, 0.24, 0.22), vec3<f32>(0.98, 0.66, 0.28), u.is_playing);
-    col = col + vec3<f32>(0.98, 0.62, 0.22) * led_halo;
+    let led_rel = p - led_pos;
+    let led_d = length(led_rel);
+    let bezel_outer = 1.0 - smoothstep(0.0105, 0.0138, led_d);
+    let bezel_inner = smoothstep(0.0062, 0.0092, led_d);
+    let bezel = bezel_outer * bezel_inner;
+    let br_rim = max(0.0, dot(normalize(led_rel + vec2<f32>(1e-5)), -key_xy));
+    let bezel_col = col * 0.34 + vec3<f32>(0.16, 0.16, 0.17) * br_rim * 0.35;
+    col = mix(col, bezel_col, bezel * 0.90);
+    let h_t = 1.0 - smoothstep(0.0085, 0.022, led_d);
+    let halo_str = select(0.24, 0.13, u.plinth_id == 1);
+    let halo_col = select(vec3<f32>(0.90, 0.48, 0.12), vec3<f32>(0.84, 0.42, 0.08), u.plinth_id == 1);
+    col = mix(col, halo_col, h_t * h_t * u.is_playing * halo_str);
+    let led_core = 1.0 - smoothstep(0.0068, 0.0092, led_d);
+    let glint_d = length(led_rel - vec2<f32>(-0.0020, 0.0022));
+    let glint = 1.0 - smoothstep(0.0015, 0.0048, glint_d);
+    let off_pin = vec3<f32>(0.15, 0.145, 0.14);
+    let on_jewel = mix(vec3<f32>(0.88, 0.44, 0.07), vec3<f32>(1.00, 0.78, 0.36), glint * 0.72);
+    let led_col = mix(off_pin, on_jewel, u.is_playing);
     col = mix(col, led_col, led_core);
 
     let out_a = mask * body_a;

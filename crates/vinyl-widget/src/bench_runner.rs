@@ -135,6 +135,7 @@ pub fn parse_cli() -> CliOpts {
                     Some("aluminum") => Some(PlinthKind::Aluminum),
                     Some("walnut") => Some(PlinthKind::Walnut),
                     Some("acrylic") => Some(PlinthKind::Acrylic),
+                    Some("space_gray") | Some("spacegray") => Some(PlinthKind::SpaceGray),
                     _ => None,
                 };
             }
@@ -327,6 +328,7 @@ pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>)) {
         ("pearl_aluminum", FinishKind::Pearl, PlinthKind::Aluminum, 0.20),
         ("liquid_walnut", FinishKind::Liquid, PlinthKind::Walnut, 0.12),
         ("holo_acrylic", FinishKind::Holo, PlinthKind::Acrylic, 0.0),
+        ("holo_space_gray", FinishKind::Holo, PlinthKind::SpaceGray, 0.28),
     ];
     let mut all_ok = true;
     for (name, fin, pl, th) in cases {

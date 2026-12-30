@@ -5,6 +5,7 @@
 @group(0) @binding(4) var tex_cover: texture_2d<f32>;
 @group(0) @binding(5) var cover_samp: sampler;
 @group(0) @binding(6) var tex_fluid: texture_2d<f32>;
+@group(0) @binding(7) var tex_prev_albedo: texture_2d<f32>;
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
@@ -40,6 +41,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let duv_dy = dpdy(uv_l);
 
   // Outer platter/groove sample uses zero-bias trilinear `tex_albedo` (preserves strobe AA!)
+  let cf_t = u.base_tint.w;
   /*__SAMPLE_BLOCK__*/
 
   let is_platter = smoothstep(DISC_R - 0.003, DISC_R + 0.004, r);
@@ -122,6 +124,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     lbl_col = lbl_col * (1.0 - 0.17 * lbl_rim);
     lbl_col = lbl_col * (0.955 + 0.065 * max(0.0, dot(rad_dir, L1)) * (r / LABEL_R));
     lbl_col = lbl_col * mix(0.62, 1.0, smoothstep(SPINDLE_R - 0.002, SPINDLE_R + 0.005, r));
+    if (cf_t < 0.999) {
+      lbl_col = linear_to_srgb_v3(mix(srgb_to_linear_v3(prev_lbl_srgb), srgb_to_linear_v3(lbl_col), cf_t));
+    }
     col = mix(col, lbl_col, lbl_mask);
   }
 

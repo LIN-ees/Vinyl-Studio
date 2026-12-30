@@ -51,11 +51,29 @@ pub fn disc_wgsl(finish: FinishKind) -> String {
   }
   let sample_uv = clamp(uv_rot + vec2<f32>(liq_grad.x, -liq_grad.y) * 0.026 * cavity, vec2<f32>(0.002), vec2<f32>(0.998));
   var baked = textureSampleLevel(tex_albedo, samp, sample_uv, 0.0);
+  var prev_lbl_srgb = vec3<f32>(0.0);
+  if (cf_t < 0.999) {
+    let prev_b = textureSampleLevel(tex_prev_albedo, samp, sample_uv, 0.0);
+    prev_lbl_srgb = prev_b.rgb / max(prev_b.a, 1e-4);
+    let lin_prev = srgb_to_linear_v3(prev_lbl_srgb);
+    let lin_cur = srgb_to_linear_v3(baked.rgb / max(baked.a, 1e-4));
+    let out_a = mix(prev_b.a, baked.a, cf_t);
+    baked = vec4<f32>(linear_to_srgb_v3(mix(lin_prev, lin_cur, cf_t)) * out_a, out_a);
+  }
   let g_info = textureSampleLevel(tex_groove, samp, sample_uv, 0.0);
 "#
     } else {
         r#"
   var baked = textureSample(tex_albedo, samp, uv_rot);
+  var prev_lbl_srgb = vec3<f32>(0.0);
+  if (cf_t < 0.999) {
+    let prev_b = textureSample(tex_prev_albedo, samp, uv_rot);
+    prev_lbl_srgb = prev_b.rgb / max(prev_b.a, 1e-4);
+    let lin_prev = srgb_to_linear_v3(prev_lbl_srgb);
+    let lin_cur = srgb_to_linear_v3(baked.rgb / max(baked.a, 1e-4));
+    let out_a = mix(prev_b.a, baked.a, cf_t);
+    baked = vec4<f32>(linear_to_srgb_v3(mix(lin_prev, lin_cur, cf_t)) * out_a, out_a);
+  }
   let g_info = textureSample(tex_groove, samp, uv_rot);
 "#
     };

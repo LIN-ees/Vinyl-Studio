@@ -23,11 +23,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TrackPopupMenuEx, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, MF_CHECKED, MF_GRAYED, MF_POPUP,
     MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
-    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL, WM_POWERBROADCAST,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WS_EX_TRANSPARENT,
+    WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WS_EX_TRANSPARENT,
 };
 
 use crate::config::{FinishKind, PlinthKind, SpeedPreset};
+use crate::fullscreen_guard::{WM_APPBAR_CALLBACK, WM_FULLSCREEN_CHECK};
+use crate::hotkey::HOTKEY_ID_TOGGLE;
 use crate::media_source::{are_all_browsers_blocked, friendly_source_name, is_ignored, SessionSummary};
 use crate::physics::hit_test_ndc;
 pub use crate::tray_icon::{load_embedded_window_icons, TrayIcon};
@@ -41,6 +43,8 @@ pub const WM_HUD_SEEK: u32 = WM_APP + 6;
 pub const WM_TASKBAR_CREATED: u32 = WM_APP + 7;
 pub const WM_DISPLAY_CHANGED: u32 = WM_APP + 8;
 pub const WM_POWER_STATE: u32 = WM_APP + 9;
+pub const WM_APPBAR_NOTIFY_FWD: u32 = WM_APP + 12;
+pub const WM_FULLSCREEN_CHECK_FWD: u32 = WM_APP + 13;
 
 const PBT_APMSUSPEND: usize = 0x0004;
 const PBT_APMRESUMESUSPEND: usize = 0x0007;
@@ -64,6 +68,7 @@ pub const CMD_PLINTH_NONE: usize = 251;
 pub const CMD_PLINTH_ALUMINUM: usize = 252;
 pub const CMD_PLINTH_WALNUT: usize = 253;
 pub const CMD_PLINTH_ACRYLIC: usize = 254;
+pub const CMD_PLINTH_SPACE_GRAY: usize = 255;
 pub const CMD_SPEED_6: usize = 301;
 pub const CMD_SPEED_12: usize = 302;
 pub const CMD_SPEED_33: usize = 303;
@@ -76,6 +81,8 @@ pub const CMD_OPEN_STUDIO: usize = 503;
 pub const CMD_TOGGLE_AUTOSTART: usize = 504;
 pub const CMD_TOGGLE_HOVER_HUD: usize = 505;
 pub const CMD_TOGGLE_DYNAMIC_ACCENT: usize = 506;
+pub const CMD_TOGGLE_VISIBILITY: usize = 507;
+pub const CMD_TOGGLE_AUTO_HIDE_FS: usize = 508;
 pub const CMD_QUIT: usize = 599;
 pub const CMD_SRC_AUTO: usize = 600;
 pub const CMD_SRC_BLOCK_BROWSERS: usize = 601;
@@ -110,6 +117,8 @@ pub struct MenuState {
     pub size_logical: u32,
     pub always_on_top: bool,
     pub click_through_locked: bool,
+    pub user_hidden: bool,
+    pub auto_hide_fullscreen: bool,
     pub autostart: bool,
     pub show_hover_hud: bool,
     pub hud_dynamic_accent: bool,
@@ -340,6 +349,8 @@ pub fn show_context_menu(hwnd: HWND) {
             size_logical: 260,
             always_on_top: true,
             click_through_locked: false,
+            user_hidden: false,
+            auto_hide_fullscreen: true,
             autostart: false,
             show_hover_hud: true,
             hud_dynamic_accent: true,
@@ -375,14 +386,16 @@ pub fn show_context_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Finish"));
         }
 
-        // Plinth submenu (naked + 3 hardware skins)
+        // Plinth submenu (naked + 4 hardware skins)
         if let Ok(sub) = CreatePopupMenu() {
             let pn = if st.plinth == PlinthKind::None { MF_CHECKED } else { MF_UNCHECKED };
             let pa = if st.plinth == PlinthKind::Aluminum { MF_CHECKED } else { MF_UNCHECKED };
+            let ps = if st.plinth == PlinthKind::SpaceGray { MF_CHECKED } else { MF_UNCHECKED };
             let pw = if st.plinth == PlinthKind::Walnut { MF_CHECKED } else { MF_UNCHECKED };
             let pk = if st.plinth == PlinthKind::Acrylic { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(sub, MF_STRING | pn, CMD_PLINTH_NONE, w!("None (Naked)"));
             let _ = AppendMenuW(sub, MF_STRING | pa, CMD_PLINTH_ALUMINUM, w!("Aluminum"));
+            let _ = AppendMenuW(sub, MF_STRING | ps, CMD_PLINTH_SPACE_GRAY, w!("Space Gray"));
             let _ = AppendMenuW(sub, MF_STRING | pw, CMD_PLINTH_WALNUT, w!("Walnut"));
             let _ = AppendMenuW(sub, MF_STRING | pk, CMD_PLINTH_ACRYLIC, w!("Acrylic (Smoked)"));
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Plinth"));
@@ -411,10 +424,14 @@ pub fn show_context_menu(hwnd: HWND) {
         }
 
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let vis_lbl = if st.user_hidden { "Show Widget" } else { "Hide Widget" };
         let top_f = if st.always_on_top { MF_CHECKED } else { MF_UNCHECKED };
         let lock_f = if st.click_through_locked { MF_CHECKED } else { MF_UNCHECKED };
+        let fs_f = if st.auto_hide_fullscreen { MF_CHECKED } else { MF_UNCHECKED };
+        let _ = AppendMenuW(menu, MF_STRING, CMD_TOGGLE_VISIBILITY, PCWSTR(wide_z(vis_lbl).as_ptr()));
         let _ = AppendMenuW(menu, MF_STRING | top_f, CMD_TOGGLE_TOPMOST, w!("Always on Top"));
         let _ = AppendMenuW(menu, MF_STRING | lock_f, CMD_TOGGLE_LOCK, w!("Lock Click-Through"));
+        let _ = AppendMenuW(menu, MF_STRING | fs_f, CMD_TOGGLE_AUTO_HIDE_FS, w!("Auto-Hide in Fullscreen"));
         let auto_f = if st.autostart { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | auto_f, CMD_TOGGLE_AUTOSTART, w!("Start with Windows"));
         if let Ok(sub) = CreatePopupMenu() {
@@ -536,9 +553,35 @@ extern "system" fn widget_subclass_proc(
                 }
             }
         }
+        WM_HOTKEY => {
+            if wparam.0 == HOTKEY_ID_TOGGLE as usize {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_MENU_ACTION, WPARAM(CMD_TOGGLE_VISIBILITY), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
+        }
+        WM_APPBAR_CALLBACK => {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_APPBAR_NOTIFY_FWD, wparam, lparam);
+            }
+            return LRESULT(0);
+        }
+        WM_FULLSCREEN_CHECK => {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_FULLSCREEN_CHECK_FWD, WPARAM(0), LPARAM(0));
+            }
+            return LRESULT(0);
+        }
         WM_TRAY_CALLBACK => {
             let ev = (lparam.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
+            if ev == WM_LBUTTONUP {
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_MENU_ACTION, WPARAM(CMD_TOGGLE_VISIBILITY), LPARAM(0));
+                }
+                return LRESULT(0);
+            }
+            if ev == WM_RBUTTONUP {
                 show_context_menu(hwnd);
                 return LRESULT(0);
             }

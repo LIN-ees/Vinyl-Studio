@@ -1,6 +1,7 @@
 //! Menu command dispatch, shell/tray synchronization, config persistence, and Studio IPC sync.
 
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
 use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowLevel;
@@ -19,23 +20,34 @@ use crate::win32_shell::{
     apply_click_through_style, is_system_light_theme, set_hit_test_state, set_menu_state,
     MenuState, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL,
     CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM,
-    CMD_PLINTH_NONE, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260,
-    CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    CMD_PLINTH_NONE, CMD_PLINTH_SPACE_GRAY, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200,
+    CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
+    CMD_TOGGLE_AUTO_HIDE_FS, CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK,
+    CMD_TOGGLE_TOPMOST, CMD_TOGGLE_VISIBILITY,
 };
 use crate::WidgetApp;
 
+/// Single source of truth for widget visibility (`user_hidden` is runtime-only, never persisted).
+pub(crate) fn compute_widget_visible(
+    user_hidden: bool,
+    auto_hidden_fullscreen: bool,
+    system_suspended: bool,
+) -> bool {
+    !user_hidden && !auto_hidden_fullscreen && !system_suspended
+}
+
 pub(crate) fn should_animate(
-    suspended: bool,
+    visible: bool,
     playing: bool,
     motor_settled: bool,
     arm_settled: bool,
     liquid_busy: bool,
+    crossfade_busy: bool,
 ) -> bool {
-    if suspended {
+    if !visible {
         return false;
     }
-    playing || !motor_settled || !arm_settled || liquid_busy
+    playing || !motor_settled || !arm_settled || liquid_busy || crossfade_busy
 }
 
 impl WidgetApp {
@@ -69,6 +81,8 @@ impl WidgetApp {
             size_logical: self.cfg.size_logical,
             always_on_top: self.cfg.always_on_top,
             click_through_locked: locked,
+            user_hidden: self.user_hidden,
+            auto_hide_fullscreen: self.cfg.auto_hide_fullscreen,
             autostart: !self.cli.bench_mode && autostart::is_enabled(),
             show_hover_hud: self.cfg.show_hover_hud,
             hud_dynamic_accent: self.cfg.hud_dynamic_accent,
@@ -78,7 +92,13 @@ impl WidgetApp {
             sessions: self.sessions.clone(),
         });
         if let Some(ref mut tray) = self.tray {
-            let prefix = if locked { "[Locked] " } else { "" };
+            let prefix = if self.user_hidden {
+                "[Hidden] "
+            } else if locked {
+                "[Locked] "
+            } else {
+                ""
+            };
             let tip = if self.smtc_state.has_session && !self.smtc_state.title.is_empty() {
                 if self.smtc_state.artist.is_empty() {
                     format!("{prefix}Vinyl Studio — {}", self.smtc_state.title)
@@ -217,6 +237,54 @@ impl WidgetApp {
         ));
     }
 
+    pub(crate) fn sync_visibility(&mut self) {
+        let want = compute_widget_visible(
+            self.user_hidden,
+            self.auto_hidden_fullscreen,
+            self.system_suspended,
+        );
+        if want == self.currently_visible {
+            return;
+        }
+        if want {
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            let now = std::time::Instant::now();
+            self.last_step = now;
+            self.next_frame = now;
+            self.currently_visible = true;
+            self.draw_now();
+        } else {
+            if let Some(ref mut h) = self.hud {
+                h.hide_immediately();
+            }
+            self.cancel_drag(true);
+            if let Some(hwnd) = self.hwnd {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+            self.currently_visible = false;
+        }
+        emit(&format!(
+            "WIDGET_VISIBILITY visible={want} user_hidden={} fullscreen={} suspended={}",
+            self.user_hidden, self.auto_hidden_fullscreen, self.system_suspended
+        ));
+        self.sync_shell_state();
+    }
+
+    pub(crate) fn shutdown_os_guards(&mut self) {
+        if let Some(ref mut g) = self.fs_guard {
+            g.cleanup();
+        }
+        if let Some(ref mut hk) = self.hotkey {
+            hk.unregister();
+        }
+    }
+
     pub(crate) fn set_speed(&mut self, preset: SpeedPreset) {
         self.cfg.speed_preset = preset;
         self.motor.set_preset(preset);
@@ -235,6 +303,7 @@ impl WidgetApp {
             CMD_FINISH_PEARL => self.set_finish(FinishKind::Pearl),
             CMD_PLINTH_NONE => self.set_plinth(PlinthKind::None),
             CMD_PLINTH_ALUMINUM => self.set_plinth(PlinthKind::Aluminum),
+            CMD_PLINTH_SPACE_GRAY => self.set_plinth(PlinthKind::SpaceGray),
             CMD_PLINTH_WALNUT => self.set_plinth(PlinthKind::Walnut),
             CMD_PLINTH_ACRYLIC => self.set_plinth(PlinthKind::Acrylic),
             CMD_SPEED_6 => self.set_speed(SpeedPreset::Ambient),
@@ -243,6 +312,20 @@ impl WidgetApp {
             CMD_SIZE_200 => self.resize_logical(200),
             CMD_SIZE_260 => self.resize_logical(260),
             CMD_SIZE_360 => self.resize_logical(360),
+            CMD_TOGGLE_VISIBILITY => {
+                self.user_hidden = !self.user_hidden;
+                self.sync_visibility();
+            }
+            CMD_TOGGLE_AUTO_HIDE_FS => {
+                self.cfg.auto_hide_fullscreen = !self.cfg.auto_hide_fullscreen;
+                self.auto_hidden_fullscreen = if self.cfg.auto_hide_fullscreen {
+                    self.fs_guard.as_ref().is_some_and(|g| g.is_fullscreen_now())
+                } else {
+                    false
+                };
+                self.cfg.save();
+                self.sync_visibility();
+            }
             CMD_TOGGLE_TOPMOST => {
                 self.cfg.always_on_top = !self.cfg.always_on_top;
                 if let Some(ref w) = self.window {
@@ -282,7 +365,11 @@ impl WidgetApp {
                 emit(&match autostart::set_enabled(next) { Ok(()) => format!("AUTOSTART_SET enabled={next}"), Err(e) => format!("AUTOSTART_ERR={e}") });
             }
             CMD_OPEN_STUDIO => studio_ipc::open_or_focus_studio(),
-            CMD_QUIT => { if let Some(ref s) = self.smtc { s.send(SmtcCommand::Shutdown); } event_loop.exit(); }
+            CMD_QUIT => {
+                self.shutdown_os_guards();
+                if let Some(ref s) = self.smtc { s.send(SmtcCommand::Shutdown); }
+                event_loop.exit();
+            }
             other => {
                 if handle_media_source_cmd(other, &mut self.cfg, &self.smtc_state.app_id, &self.sessions) {
                     self.apply_smtc_policy();
@@ -293,19 +380,21 @@ impl WidgetApp {
     }
 
     pub(crate) fn is_animating(&self) -> bool {
-        if self.system_suspended {
+        if !self.currently_visible || self.system_suspended {
             return false;
         }
         if self.cli.bench_mode {
             return self.bench.is_spinning();
         }
         let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
+        let crossfade_busy = self.renderer.as_ref().is_some_and(|r| r.is_crossfading());
         should_animate(
-            self.system_suspended,
+            self.currently_visible,
             self.is_effectively_playing(),
             self.motor.is_settled(),
             self.tonearm.is_settled(),
             liquid_busy,
+            crossfade_busy,
         )
     }
 }
