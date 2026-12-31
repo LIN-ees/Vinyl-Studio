@@ -333,6 +333,7 @@ fn config_atomic_save_and_load_roundtrip() {
         toggle_hotkey: Some("Ctrl+Alt+Shift+V".to_string()),
         pinned_source: Some("cloudmusic.exe".to_string()),
         ignored_sources: vec!["msedge.exe".to_string()],
+        sleeve_direction: Default::default(),
         extra: serde_json::Map::new(),
     };
     cfg.save_to(&p).unwrap();
@@ -760,11 +761,7 @@ fn hud_render_software_d2d_produces_valid_premultiplied_pbgra_dark_and_light() {
             hover_btn: Some(HudButton::PlayPause),
             ..Default::default()
         };
-        let t0 = Instant::now();
         let (w, h, px) = renderer.render_pbgra(120, &data).expect("render_pbgra");
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let limit_ms = if std::env::var_os("CI").is_some() { 500.0 } else { 80.0 };
-        assert!(ms < limit_ms, "software D2D render too slow: {ms:.2} ms (limit {limit_ms:.0} ms)");
         assert_eq!(px.len(), (w * h * 4) as usize);
         // 4 outer corners must be fully transparent (shadow padding prevents clipping!)
         for &(cx, cy) in &[(0u32, 0u32), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
@@ -774,6 +771,37 @@ fn hud_render_software_d2d_produces_valid_premultiplied_pbgra_dark_and_light() {
         let mid_a = px[(((h / 2) * w + (w / 2)) * 4 + 3) as usize];
         assert!(mid_a >= 220, "expected matte pill alpha >= 220, got {mid_a}");
         let _ = HUD_PILL_H;
+    }
+}
+
+#[test]
+#[ignore = "local single-threaded wall-clock perf bench; run with -- --ignored --test-threads=1"]
+fn hud_render_software_d2d_perf_under_80ms() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    for light in [false, true] {
+        let data = HudRenderData {
+            title: "夜曲 ☾".to_string(),
+            artist: "周杰伦".to_string(),
+            source: "NetEase Music".to_string(),
+            pill_w: HUD_PILL_W,
+            has_session: true,
+            is_playing: true,
+            can_toggle: true,
+            can_prev: true,
+            can_next: true,
+            progress: Some(0.42),
+            end_sec: 226.0,
+            light_theme: light,
+            accent_rgb: [0.89, 0.60, 0.27],
+            hover_btn: Some(HudButton::PlayPause),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        let _ = renderer.render_pbgra(120, &data).expect("render_pbgra");
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(ms < 80.0, "software D2D render too slow: {ms:.2} ms (limit 80 ms)");
     }
 }
 
@@ -1082,7 +1110,8 @@ fn fullscreen_state_unions_appbar_and_quns_and_clears_stale() {
     assert_eq!(compute_fullscreen_state(true, false, false, true), (false, false));
     // QUNS alone suppresses widget.
     assert_eq!(compute_fullscreen_state(false, true, false, true), (false, true));
-    assert_eq!(compute_fullscreen_state(false, false, true, true), (false, false));
+    // Clicking into a borderless monitor-covering window (excluding shell/own/maximized) re-hides.
+    assert_eq!(compute_fullscreen_state(false, false, true, true), (true, true));
 }
 
 #[test]
@@ -1235,4 +1264,260 @@ fn crossfade_midframe_t05_linear_blend_no_gray_mud() {
     if std::env::var_os("VINYL_DUMP_CROSSFADE_DIR").is_none() {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+}
+
+#[test]
+fn sleeve_extract_lift_float_layer_swap_invariant() {
+    use crate::sleeve::{SleevePhase, SleeveState, SwapAction, LAYER_SWAP_MIN_DX_DIP};
+    let mut s = SleeveState::default();
+    assert_eq!(s.phase, SleevePhase::Paused);
+    assert!(!s.disc_on_top);
+
+    let step_all = |st: &mut SleeveState| {
+        let mut saw_cf = false;
+        let mut saw_commit = false;
+        for _ in 0..400 {
+            if !st.is_animating() { break; }
+            let prev_top = st.disc_on_top;
+            let act = st.step(0.004);
+            if st.disc_on_top != prev_top {
+                assert!(st.dx_dip.abs() >= LAYER_SWAP_MIN_DX_DIP, "swap violated |dx|>=214: {}", st.dx_dip);
+            }
+            if matches!(act, SwapAction::StartSleeveCrossfade | SwapAction::Both) { saw_cf = true; }
+            if matches!(act, SwapAction::CommitDiscCover | SwapAction::Both) { saw_commit = true; }
+        }
+        (saw_cf, saw_commit)
+    };
+
+    // Pause -> Play (820ms)
+    s.set_playing(true);
+    step_all(&mut s);
+    assert_eq!(s.phase, SleevePhase::Floating);
+    assert!(s.disc_on_top);
+    assert!(s.dx_dip.abs() < 1e-3);
+
+    // Play -> Pause (580ms)
+    s.set_playing(false);
+    step_all(&mut s);
+    assert_eq!(s.phase, SleevePhase::Paused);
+    assert!(!s.disc_on_top);
+
+    // Mid-flight reversal during Extracting (never flips layer below 214 DIP!)
+    s.set_playing(true);
+    for _ in 0..25 { s.step(0.004); }
+    assert!(!s.disc_on_top);
+    let mid_dx = s.dx_dip;
+    assert!(mid_dx > 30.0);
+    s.set_playing(false);
+    assert!((s.dx_dip - mid_dx).abs() < 1e-3);
+    step_all(&mut s);
+    assert_eq!(s.phase, SleevePhase::Paused);
+
+    // Mid-flight reversal during FloatingIn (withdraws cleanly before dropping behind!)
+    s.set_playing(true);
+    for _ in 0..120 { s.step(0.004); }
+    assert!(s.disc_on_top);
+    s.set_playing(false);
+    step_all(&mut s);
+    assert_eq!(s.phase, SleevePhase::Paused);
+    assert!(!s.disc_on_top);
+
+    // Full 960ms Swap ceremony fires sleeve crossfade at ~360ms & disc commit at ~440ms
+    s.snap(true);
+    let t0 = Instant::now();
+    assert!(!s.notify_track_change("Song A", "Artist", t0)); // seeds initial track key
+    assert!(s.notify_track_change("Song B", "Artist", t0 + Duration::from_secs(2)));
+    let (saw_cf, saw_commit) = step_all(&mut s);
+    assert!(saw_cf && saw_commit, "expected both sleeve cf & hidden disc commit during 960ms swap");
+    assert_eq!(s.phase, SleevePhase::Floating);
+}
+
+#[test]
+fn sleeve_track_swap_debounce_and_dedup() {
+    use crate::sleeve::SleeveState;
+    let mut s = SleeveState::default();
+    s.snap(true);
+    let t0 = Instant::now();
+    assert!(!s.notify_track_change("Track 1", "A", t0));
+    // Same (title, artist) — delayed SMTC artwork update must NEVER trigger swap!
+    assert!(!s.notify_track_change("Track 1", "A", t0 + Duration::from_secs(5)));
+    // Genuine new track triggers 960ms swap
+    assert!(s.notify_track_change("Track 2", "A", t0 + Duration::from_secs(5)));
+    // Rapid skip < 500ms OR while still Swapping -> blocked (zero infinite juggling!)
+    assert!(!s.notify_track_change("Track 3", "A", t0 + Duration::from_millis(5300)));
+    assert!(!s.notify_track_change("Track 4", "A", t0 + Duration::from_millis(5700)));
+}
+
+#[test]
+fn sleeve_flip_persistence_no_drift_and_sleeve_rect_clamping() {
+    use crate::config::{resolve_reclamped_pos_in_areas, SleeveDirection};
+    use crate::sleeve::{
+        canonical_unflipped_x, resolve_sleeve_flipped, sleeve_left_offset_px, window_physical_dims,
+    };
+    let (w, h) = window_physical_dims(260, 96, true);
+    assert_eq!(h, 260);
+    assert_eq!(w, 500);
+    let off_r = sleeve_left_offset_px(w as i32, h as i32, false);
+    let off_l = sleeve_left_offset_px(w as i32, h as i32, true);
+    assert_eq!(off_r, 20);
+    assert_eq!(off_l, 260);
+    assert_eq!(off_l - off_r, 240);
+
+    // Exiting while flipped on right edge persists canonical unflipped X (zero -240 DIP restart drift!).
+    let sleeve_screen_x = 1660;
+    let flipped_win_x = sleeve_screen_x - off_l; // 1400
+    let canon_x = canonical_unflipped_x(flipped_win_x, w as i32, h as i32, true);
+    assert_eq!(canon_x + off_r, sleeve_screen_x);
+
+    // Narrow vertical screen: always picks the side with MORE room (prevents flip-flop loops).
+    assert!(resolve_sleeve_flipped(SleeveDirection::Auto, 160, 220, 0, 480, 1.0));
+    assert!(!resolve_sleeve_flipped(SleeveDirection::Auto, 100, 220, 0, 480, 1.0));
+    // Negative X secondary monitor [-1920, 0]
+    assert!(!resolve_sleeve_flipped(SleeveDirection::Auto, -1500, 220, -1920, 0, 1.0));
+    assert!(resolve_sleeve_flipped(SleeveDirection::Auto, -260, 220, -1920, 0, 1.0));
+    assert!(!resolve_sleeve_flipped(SleeveDirection::Right, -260, 220, -1920, 0, 1.0));
+    assert!(resolve_sleeve_flipped(SleeveDirection::Left, -1500, 220, -1920, 0, 1.0));
+
+    // sleeve_rect center remains inside primary [0..1920] even when right 260 DIP runway extends past!
+    let primary = (0, 0, 1920, 1080);
+    assert_eq!(resolve_reclamped_pos_in_areas(1680, 200, 220, 220, &[primary], primary), None);
+}
+
+#[test]
+fn sleeve_hud_anchors_stationary_square_220_dip_normal_and_flipped() {
+    use crate::hud_layout::{
+        compute_hud_placement_for_mode, is_cursor_in_hover_zone_for_mode,
+        visual_bounds_rect_for_mode, VisualLayoutMode,
+    };
+    let work = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+    let widget = RECT { left: 400, top: 200, right: 900, bottom: 460 };
+    let vis_r = visual_bounds_rect_for_mode(widget, VisualLayoutMode::Sleeve { flipped: false });
+    let pl_r = compute_hud_placement_for_mode(widget, work, 96, VisualLayoutMode::Sleeve { flipped: false });
+    assert_eq!(pl_r.pill_w_dip, 220);
+    assert_eq!(vis_r.left, 420);
+    assert_eq!(vis_r.right, 640);
+    assert!((pl_r.pill_left + pl_r.pill_right) / 2 - (vis_r.left + vis_r.right) / 2 <= 1);
+    assert_eq!(pl_r.pill_top - vis_r.bottom, 11);
+    assert!(is_cursor_in_hover_zone_for_mode((vis_r.left + 40, vis_r.bottom + 5), widget, &pl_r, 96, VisualLayoutMode::Sleeve { flipped: false }));
+
+    let fwidget = RECT { left: 1400, top: 200, right: 1900, bottom: 460 };
+    let vis_l = visual_bounds_rect_for_mode(fwidget, VisualLayoutMode::Sleeve { flipped: true });
+    let pl_l = compute_hud_placement_for_mode(fwidget, work, 96, VisualLayoutMode::Sleeve { flipped: true });
+    assert_eq!(pl_l.pill_w_dip, 220);
+    assert_eq!(vis_l.left, 1660);
+    assert_eq!(vis_l.right, 1880);
+    assert!((pl_l.pill_left + pl_l.pill_right) / 2 - (vis_l.left + vis_l.right) / 2 <= 1);
+}
+
+#[test]
+fn sleeve_hit_test_covers_square_body_and_excludes_empty_runway() {
+    use crate::sleeve::{hit_test_sleeve, SleeveState, SLEEVE_ASPECT};
+    let mut s = SleeveState::default();
+    s.snap(false);
+    // Inside right-extract sleeve (world x = -0.923 -> ndc = -0.48)
+    assert!(hit_test_sleeve(-0.48, 0.0, s.disc_cx(), false));
+    // Empty right runway (world x = +1.15 -> ndc = +0.60) MUST NOT hit when paused or floating!
+    assert!(!hit_test_sleeve(0.60, 0.0, s.disc_cx(), false));
+    s.snap(true);
+    assert!(!hit_test_sleeve(0.60, 0.0, s.disc_cx(), false));
+    // At apex (+222 DIP), protruding vinyl IS hit.
+    s.set_cli_pose("apex");
+    assert!(hit_test_sleeve(s.disc_cx() / SLEEVE_ASPECT, 0.0, s.disc_cx(), false));
+}
+
+#[test]
+fn hud_paused_dot_zero_x_shift_and_legible_progress_bar() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    let mk = |playing: bool| HudRenderData {
+        title: "夜曲 ☾".to_string(),
+        artist: "周杰伦".to_string(),
+        source: "NetEase Music".to_string(),
+        pill_w: 220.0,
+        has_session: true,
+        is_playing: playing,
+        is_sleeve: true,
+        can_toggle: true,
+        can_prev: true,
+        can_next: true,
+        progress: Some(0.45),
+        end_sec: 226.0,
+        light_theme: false,
+        accent_rgb: [0.89, 0.60, 0.27],
+        ..Default::default()
+    };
+    let (w, _h, px_play) = renderer.render_pbgra(96, &mk(true)).expect("play");
+    let (_w2, _h2, px_pause) = renderer.render_pbgra(96, &mk(false)).expect("pause");
+    let first_bright_x = |px: &[u8], y0: u32, y1: u32, x0: u32, x1: u32| -> u32 {
+        for x in x0..x1 {
+            for y in y0..y1 {
+                let i = ((y * w + x) * 4) as usize;
+                if px[i] > 60 || px[i + 1] > 60 || px[i + 2] > 60 { return x; }
+            }
+        }
+        0
+    };
+    // Subtitle dot stays at the EXACT same X when paused vs playing (zero 9 DIP jump!).
+    let x_play = first_bright_x(&px_play, (HUD_SHADOW_PAD + 33.0) as u32, (HUD_SHADOW_PAD + 42.0) as u32, (HUD_SHADOW_PAD + 10.0) as u32, (HUD_SHADOW_PAD + 32.0) as u32);
+    let x_pause = first_bright_x(&px_pause, (HUD_SHADOW_PAD + 33.0) as u32, (HUD_SHADOW_PAD + 42.0) as u32, (HUD_SHADOW_PAD + 10.0) as u32, (HUD_SHADOW_PAD + 32.0) as u32);
+    assert_eq!(x_play, x_pause, "paused dot shifted! play_x={x_play} pause_x={x_pause}");
+    // Paused progress bar filled segment (x=50) must be strictly brighter than unfilled track (x=180).
+    let py_bar = (HUD_SHADOW_PAD + HUD_PILL_H - 5.5).round() as u32;
+    let i_fill = ((py_bar * w + (HUD_SHADOW_PAD as u32 + 50)) * 4) as usize;
+    let i_empty = ((py_bar * w + (HUD_SHADOW_PAD as u32 + 180)) * 4) as usize;
+    assert!(px_pause[i_fill + 2] > px_pause[i_empty + 2], "paused progress bar invisible vs track bg");
+}
+
+#[test]
+fn fullscreen_guard_click_back_into_borderless_game_rehides() {
+    use crate::fullscreen_guard::compute_fullscreen_state;
+    // Monitor 1 borderless game clicked back (from_fg_event=true, fg_covers_monitor=true) re-hides
+    // even when Explorer does not resend ABN_FULLSCREENAPP(TRUE) and QUNS is still false.
+    assert_eq!(compute_fullscreen_state(false, false, true, true), (true, true));
+    // Alt-Tab back to normal desktop window clears suppression cleanly.
+    assert_eq!(compute_fullscreen_state(true, false, false, true), (false, false));
+}
+
+#[test]
+fn sleeve_cross_resolution_135_to_512_crossfade_headless() {
+    use crate::renderer::VinylRenderer;
+    use crate::sleeve::SleeveState;
+    let make_cov = |sz: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut out = vec![0u8; (sz * sz * 4) as usize];
+        for (i, px) in out.chunks_exact_mut(4).enumerate() {
+            let x = (i as u32) % sz;
+            let y = (i as u32) / sz;
+            let ring = if ((x as i32 - sz as i32 / 2).abs() < (sz as i32 / 8))
+                && ((y as i32 - sz as i32 / 2).abs() < (sz as i32 / 8))
+            { 40i32 } else { 0 };
+            px[0] = (r as i32 + ring).clamp(0, 255) as u8;
+            px[1] = (g as i32 + ring).clamp(0, 255) as u8;
+            px[2] = (b as i32 + ring).clamp(0, 255) as u8;
+            px[3] = 255;
+        }
+        out
+    };
+    let cov135 = make_cov(135, 32, 82, 200);
+    let cov512 = make_cov(512, 210, 88, 36);
+    let pal_a = VinylRenderer::default_palette_for_cover(&cov135, 135);
+    let pal_b = VinylRenderer::default_palette_for_cover(&cov512, 512);
+    let mut r = VinylRenderer::new_headless(FinishKind::Pearl, 135, &cov135, pal_a);
+    let mut st = SleeveState::default();
+    st.set_cli_pose("floating");
+    r.set_sleeve_state(st.render_state(false));
+
+    let tmp_dir = std::env::temp_dir().join("vinyl_sleeve_cf_test");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let p05 = tmp_dir.join("v050_glass_cf_t05.png");
+
+    // Cross-resolution switch: 135x135 -> 512x512 (zero panic, smooth mid-frame dissolve).
+    r.set_cover_and_palette(512, &cov512, pal_b);
+    r.step_crossfade(0.175);
+    assert!(r.is_crossfading());
+    let (c_ok, e_ok, m_ok, bmax) = r.render_audit_png(FinishKind::Pearl, PlinthKind::Sleeve, 0.25, 0.0, 0.0, &p05);
+    assert!(c_ok && e_ok && m_ok && bmax == 0, "sleeve cf borders invalid: bmax={bmax}");
+    r.step_crossfade(0.25);
+    assert!(!r.is_crossfading());
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

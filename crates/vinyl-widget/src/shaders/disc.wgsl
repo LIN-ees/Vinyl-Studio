@@ -15,7 +15,9 @@ struct VsOut {
 @vertex
 fn vs_main(@location(0) pos: vec2<f32>) -> VsOut {
   var out: VsOut;
-  out.pos = vec4<f32>(pos * u.plinth_scale, 0.0, 1.0);
+  let inv_aspect = select(1.0, u.rim_highlight.w, u.plinth_id == 5);
+  let offset_x = select(0.0, u.swirl_accent.w, u.plinth_id == 5);
+  out.pos = vec4<f32>((pos.x * u.plinth_scale + offset_x) * inv_aspect, pos.y * u.plinth_scale, 0.0, 1.0);
   out.ndc = pos;
   return out;
 }
@@ -53,8 +55,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     baked = baked * 0.50 + (b1 + b2) * 0.25;
   }
 
-  let alpha = baked.a;
-  let base_col = baked.rgb / max(alpha, 1e-4);
+  let is_sleeve = u.plinth_id == 5;
+  let alpha_raw = baked.a;
+  var alpha = select(alpha_raw, alpha_raw * (1.0 - smoothstep(DISC_R - 0.005, DISC_R - 0.001, r)), is_sleeve);
+  let base_col = baked.rgb / max(alpha_raw, 1e-4);
   let track_band = g_info.r;
   let macro_mod = g_info.g * 2.0 - 1.0;
 
@@ -130,7 +134,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = mix(col, lbl_col, lbl_mask);
   }
 
-  if (r < SPINDLE_R + 0.004) {
+  let r_hole = 0.028;
+  if (is_sleeve) {
+    // True hollow center hole revealing the stationary cover below + 0.5 DIP inner wall chamfer!
+    let hole_cut = smoothstep(r_hole - 0.003, r_hole + 0.0025, r);
+    alpha = alpha * hole_cut;
+    if (r < r_hole + 0.011) {
+      let wall = smoothstep(r_hole - 0.0005, r_hole + 0.0025, r) * (1.0 - smoothstep(r_hole + 0.004, r_hole + 0.0095, r));
+      let tl_w = max(0.0, dot(dir2, normalize(vec2<f32>(-0.56, 0.60))));
+      col = mix(col, vec3<f32>(0.14, 0.14, 0.16) + vec3<f32>(0.24) * tl_w, wall * 0.38);
+    }
+  } else if (r < SPINDLE_R + 0.004) {
     let sp_mask = 1.0 - smoothstep(SPINDLE_R - 0.0025, SPINDLE_R + 0.0025, r);
     let sp_n = p / SPINDLE_R;
     let sp_z = sqrt(max(0.0, 1.0 - dot(sp_n, sp_n)));

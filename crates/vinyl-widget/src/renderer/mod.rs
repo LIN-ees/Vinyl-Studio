@@ -26,12 +26,12 @@ use crossfade::CoverCrossfade;
 use fluid_pass::FluidPass;
 use pipelines::{
     compile_disc_pipeline, create_bake_pipeline, create_blit_mip_pipeline, create_disc_bgl,
-    create_plinth_pipeline, create_shadow_pipeline, create_tonearm_pipeline,
-    create_uniform_only_layout, init_windowed_surface,
+    create_plinth_pipeline, create_shadow_pipeline, create_sleeve_pipeline,
+    create_tonearm_pipeline, create_uniform_only_layout, init_windowed_surface,
 };
 use resources::{
     create_baked_targets, create_geometry_buffers, create_samplers, encode_and_submit_bake,
-    make_bake_bg, make_blit_mip_bgs, make_disc_bgs,
+    make_bake_bg, make_blit_mip_bgs, make_disc_bgs, make_sleeve_bg,
 };
 
 #[cfg(test)]
@@ -81,6 +81,17 @@ pub struct VinylRenderer {
     cover_size: u32,
     cover_tex: wgpu::Texture,
     cover_view: wgpu::TextureView,
+    prev_cover_size: u32,
+    prev_cover_tex: Option<wgpu::Texture>,
+    prev_cover_view: Option<wgpu::TextureView>,
+    default_sleeve_tex: Option<wgpu::Texture>,
+    default_sleeve_view: Option<wgpu::TextureView>,
+    using_external_cover: bool,
+    prev_sleeve_was_default: bool,
+    sleeve_cf_tex: Option<wgpu::Texture>,
+    sleeve_cf_view: Option<wgpu::TextureView>,
+    sleeve_cf_active: bool,
+    sleeve_cf_t: f32,
     baked_albedo_tex: wgpu::Texture,
     baked_albedo_view: wgpu::TextureView,
     baked_albedo_mips: [wgpu::TextureView; 3],
@@ -108,6 +119,10 @@ pub struct VinylRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     plinth_pipeline: Option<wgpu::RenderPipeline>,
     tonearm_pipeline: wgpu::RenderPipeline,
+    sleeve_bgl: Option<wgpu::BindGroupLayout>,
+    sleeve_pipeline: Option<wgpu::RenderPipeline>,
+    sleeve_bg: Option<wgpu::BindGroup>,
+    pub(crate) sleeve_state: (f32, f32, f32, f32, bool, bool), // (sleeve_cx, disc_cx, disc_scale_ndc, disc_elev, disc_on_top, is_light)
 
     disc_bgl: wgpu::BindGroupLayout,
     disc_pl_layout: wgpu::PipelineLayout,
@@ -202,29 +217,15 @@ impl VinylRenderer {
         let adapter_name = adapter.get_info().name;
         let t_dev = Instant::now();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("vinyl-widget-dev"),
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("Failed to initialize DirectX 12 device ({adapter_name}): {e}"))?;
+            label: Some("vinyl-widget-dev"), memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default()
+        })).map_err(|e| format!("Failed to initialize DirectX 12 device ({adapter_name}): {e}"))?;
         let device_ms = t_dev.elapsed().as_secs_f64() * 1000.0;
 
         let config = if let (Some(ref s), Some((w, h, alpha_mode))) = (&surface, surf_cfg) {
-            let c = wgpu::SurfaceConfiguration {
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                format: target_format,
-                width: w,
-                height: h,
-                present_mode: wgpu::PresentMode::Fifo,
-                desired_maximum_frame_latency: 1,
-                alpha_mode,
-                view_formats: vec![],
-            };
+            let c = wgpu::SurfaceConfiguration { usage: wgpu::TextureUsages::RENDER_ATTACHMENT, format: target_format, width: w, height: h, present_mode: wgpu::PresentMode::Fifo, desired_maximum_frame_latency: 1, alpha_mode, view_formats: vec![] };
             s.configure(&device, &c);
             Some(c)
-        } else {
-            None
-        };
+        } else { None };
 
         let uniforms = Uniforms {
             theta: 0.0,
@@ -318,6 +319,17 @@ impl VinylRenderer {
             cover_size: initial_cover_size,
             cover_tex,
             cover_view,
+            prev_cover_size: 0,
+            prev_cover_tex: None,
+            prev_cover_view: None,
+            default_sleeve_tex: None,
+            default_sleeve_view: None,
+            using_external_cover: false,
+            prev_sleeve_was_default: true,
+            sleeve_cf_tex: None,
+            sleeve_cf_view: None,
+            sleeve_cf_active: false,
+            sleeve_cf_t: 1.0,
             baked_albedo_tex: albedo_tex,
             baked_albedo_view,
             baked_albedo_mips,
@@ -341,6 +353,10 @@ impl VinylRenderer {
             shadow_pipeline,
             plinth_pipeline,
             tonearm_pipeline,
+            sleeve_bgl: None,
+            sleeve_pipeline: None,
+            sleeve_bg: None,
+            sleeve_state: (crate::sleeve::SLEEVE_CX_RIGHT, crate::sleeve::SLEEVE_CX_RIGHT, crate::sleeve::DISC_SCALE_BASE, 0.0, false, false),
             disc_bgl,
             disc_pl_layout,
             disc_bgs,
@@ -355,9 +371,70 @@ impl VinylRenderer {
             uniforms,
         };
         let t_bake = Instant::now();
+        if initial_plinth.is_sleeve() {
+            this.ensure_sleeve_pipeline();
+        }
         this.bake_static();
         this.timing.bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
         Ok(this)
+    }
+
+    /// Installs the immutable default `PRISM / VS-005` sleeve artwork fallback texture.
+    pub fn set_default_sleeve_art(&mut self, size: u32, rgba: &[u8]) {
+        let (tex, view) = create_cover_texture_and_upload(&self.device, &self.queue, size, rgba);
+        self.default_sleeve_tex = Some(tex);
+        self.default_sleeve_view = Some(view);
+        self.rebuild_sleeve_bg();
+    }
+
+    fn ensure_sleeve_pipeline(&mut self) {
+        if self.sleeve_pipeline.is_none() {
+            let (bgl, pl) = create_sleeve_pipeline(&self.device, self.target_format);
+            self.sleeve_bgl = Some(bgl);
+            self.sleeve_pipeline = Some(pl);
+            self.rebuild_sleeve_bg();
+        }
+    }
+
+    fn rebuild_sleeve_bg(&mut self) {
+        let Some(ref bgl) = self.sleeve_bgl else { return };
+        let def_v = self.default_sleeve_view.as_ref().unwrap_or(&self.cover_view);
+        let cur_v = match (self.sleeve_cf_active, &self.sleeve_cf_view, self.using_external_cover) {
+            (true, Some(ov), _) => ov,
+            (_, _, false) => def_v,
+            _ => &self.cover_view,
+        };
+        let prev_v = if self.sleeve_cf_active {
+            if self.using_external_cover { &self.cover_view } else { def_v }
+        } else if self.prev_sleeve_was_default {
+            def_v
+        } else {
+            self.prev_cover_view.as_ref().unwrap_or(cur_v)
+        };
+        self.sleeve_bg = Some(make_sleeve_bg(
+            &self.device, bgl, &self.uniform_buf, &self.sampler, cur_v, prev_v, &self.baked_albedo_view,
+        ));
+    }
+
+    pub fn set_sleeve_state(&mut self, state: (f32, f32, f32, f32, bool, bool)) {
+        self.sleeve_state = state;
+    }
+
+    pub fn start_sleeve_only_crossfade(&mut self, size: u32, rgba: &[u8], is_default: bool) {
+        if is_default {
+            self.sleeve_cf_tex = None;
+            self.sleeve_cf_view = None;
+            self.prev_sleeve_was_default = !self.using_external_cover;
+            self.using_external_cover = false;
+            self.sleeve_cf_active = false;
+            return self.rebuild_sleeve_bg();
+        }
+        let (tex, view) = create_cover_texture_and_upload(&self.device, &self.queue, size.max(1), rgba);
+        self.sleeve_cf_tex = Some(tex);
+        self.sleeve_cf_view = Some(view);
+        self.sleeve_cf_active = true;
+        self.sleeve_cf_t = 0.0;
+        self.rebuild_sleeve_bg();
     }
 
     fn rebuild_disc_bgs(&mut self) {
@@ -405,6 +482,9 @@ impl VinylRenderer {
         if plinth.has_plinth() && self.plinth_pipeline.is_none() {
             self.plinth_pipeline = Some(create_plinth_pipeline(&self.device, &self.u_pl_layout, self.target_format));
         }
+        if plinth.is_sleeve() {
+            self.ensure_sleeve_pipeline();
+        }
         self.update_obb(self.uniforms.arm_angle, self.uniforms.lift_height);
     }
 
@@ -415,24 +495,49 @@ impl VinylRenderer {
     }
 
     pub fn set_cover_and_palette(&mut self, size: u32, rgba: &[u8], palette: VinylPalette) {
-        let allocated_now = self.crossfade.begin_transition(
+        self.set_cover_and_palette_ex(size, rgba, palette, true);
+    }
+
+    pub fn set_cover_and_palette_ex(
+        &mut self,
+        size: u32,
+        rgba: &[u8],
+        palette: VinylPalette,
+        is_external: bool,
+    ) {
+        self.sleeve_cf_tex = None;
+        self.sleeve_cf_view = None;
+        self.sleeve_cf_active = false;
+        self.sleeve_cf_t = 1.0;
+        self.prev_sleeve_was_default = !self.using_external_cover;
+        self.using_external_cover = is_external;
+
+        let _ = self.crossfade.begin_transition(
             &self.device, &self.queue, &self.baked_albedo_tex, palette,
         );
         let sz = size.max(1);
-        let mut need_bg = allocated_now;
-        if sz == self.cover_size {
-            upload_cover_mips(&self.queue, &self.cover_tex, sz, rgba);
+        // Zero-copy handle swap between cover & prev_cover (works across ANY cover dimensions!).
+        if self.prev_cover_size == sz && self.prev_cover_tex.is_some() {
+            if let Some(ref prev_t) = self.prev_cover_tex {
+                upload_cover_mips(&self.queue, prev_t, sz, rgba);
+            }
+            if let (Some(pt), Some(pv)) = (self.prev_cover_tex.as_mut(), self.prev_cover_view.as_mut()) {
+                std::mem::swap(&mut self.cover_tex, pt);
+                std::mem::swap(&mut self.cover_view, pv);
+                std::mem::swap(&mut self.cover_size, &mut self.prev_cover_size);
+            }
         } else {
-            let (tex, view) = create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
-            self.bake_bg = make_bake_bg(&self.device, &self.bake_bgl, &self.uniform_buf, &self.sampler, &view);
-            self.cover_tex = tex;
-            self.cover_view = view;
-            self.cover_size = sz;
-            need_bg = true;
+            let (new_tex, new_view) = create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
+            let old_tex = std::mem::replace(&mut self.cover_tex, new_tex);
+            let old_view = std::mem::replace(&mut self.cover_view, new_view);
+            let old_sz = std::mem::replace(&mut self.cover_size, sz);
+            self.prev_cover_tex = Some(old_tex);
+            self.prev_cover_view = Some(old_view);
+            self.prev_cover_size = old_sz;
         }
-        if need_bg {
-            self.rebuild_disc_bgs();
-        }
+        self.bake_bg = make_bake_bg(&self.device, &self.bake_bgl, &self.uniform_buf, &self.sampler, &self.cover_view);
+        self.rebuild_disc_bgs();
+        self.rebuild_sleeve_bg();
         self.apply_palette_uniforms(palette, 1.0);
         self.bake_static();
         let start_pal = self.crossfade.current_palette();
@@ -440,13 +545,21 @@ impl VinylRenderer {
     }
 
     pub fn step_crossfade(&mut self, dt: f32) {
+        if self.sleeve_cf_active {
+            self.sleeve_cf_t = (self.sleeve_cf_t + dt / 0.200).clamp(0.0, 1.0);
+            if self.sleeve_cf_t >= 1.0 {
+                self.sleeve_cf_active = false;
+            }
+        }
         if self.crossfade.is_active() {
             let (t, pal) = self.crossfade.step(dt);
             self.apply_palette_uniforms(pal, t);
         }
     }
 
-    pub fn is_crossfading(&self) -> bool { self.crossfade.is_active() }
+    pub fn is_crossfading(&self) -> bool {
+        self.crossfade.is_active() || self.sleeve_cf_active
+    }
     #[cfg(test)]
     pub fn crossfade_allocated(&self) -> bool { self.crossfade.is_allocated() }
 
@@ -500,15 +613,42 @@ impl VinylRenderer {
     ) {
         self.uniforms.theta = theta;
         self.uniforms.visual_omega = visual_omega;
-        self.uniforms.arm_angle = arm_angle;
-        self.uniforms.lift_height = lift_height;
+        let is_sleeve = self.active_plinth.is_sleeve();
+        let saved_has_plinth = self.uniforms.has_plinth;
+        let saved_plinth_scale = self.uniforms.plinth_scale;
+        let mut disc_on_top = false;
+        if is_sleeve {
+            let (scx, dcx, dscale, delev, on_top, is_light) = self.sleeve_state;
+            disc_on_top = on_top;
+            self.uniforms.arm_angle = scx;
+            self.uniforms.lift_height = delev;
+            self.uniforms.has_plinth = (if on_top { 1.0 } else { -1.0 }) * (if is_light { 2.0 } else { 1.0 });
+            self.uniforms.swirl_accent[3] = dcx;
+            self.uniforms.rim_highlight[3] = 1.0 / crate::sleeve::SLEEVE_ASPECT;
+            self.uniforms.plinth_scale = dscale;
+        } else {
+            self.uniforms.arm_angle = arm_angle;
+            self.uniforms.lift_height = lift_height;
+            self.uniforms.swirl_accent[3] = 1.0;
+            self.uniforms.rim_highlight[3] = 1.0;
+        }
         self.uniforms.time = time;
         self.uniforms.tilt_x = tilt_x;
         self.uniforms.tilt_y = tilt_y;
         self.uniforms.is_playing = if is_playing { 1.0 } else { 0.0 };
-        self.uniforms.base_tint[3] = self.crossfade.current_t();
+        self.uniforms.base_tint[3] = if self.sleeve_cf_active {
+            self.sleeve_cf_t
+        } else {
+            self.crossfade.current_t()
+        };
         self.queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
-        self.update_obb(arm_angle, lift_height);
+        if is_sleeve {
+            // Restore clean Turntable values on CPU so `bake_static()` never sees negative `has_plinth`!
+            self.uniforms.has_plinth = saved_has_plinth;
+            self.uniforms.plinth_scale = saved_plinth_scale;
+        } else {
+            self.update_obb(arm_angle, lift_height);
+        }
 
         let mut enc = self.device.create_command_encoder(&Default::default());
         if self.active_finish == FinishKind::Liquid && step_fluid && self.fluid_pass.is_allocated() {
@@ -544,16 +684,31 @@ impl VinylRenderer {
                 rp.set_index_buffer(self.shadow_ibuf.slice(..), wgpu::IndexFormat::Uint16);
                 rp.draw_indexed(0..self.shadow_index_count, 0, 0..1);
             }
-            rp.set_pipeline(disc_pl);
-            rp.set_bind_group(0, disc_bg, &[]);
-            rp.set_vertex_buffer(0, self.disc_vbuf.slice(..));
-            rp.set_index_buffer(self.disc_ibuf.slice(..), wgpu::IndexFormat::Uint16);
-            rp.draw_indexed(0..self.disc_index_count, 0, 0..1);
-
-            rp.set_pipeline(&self.tonearm_pipeline);
-            rp.set_bind_group(0, &self.u_bg, &[]);
-            rp.set_vertex_buffer(0, self.arm_vbuf.slice(..));
-            rp.draw(0..4, 0..1);
+            let draw_sleeve = |rp: &mut wgpu::RenderPass| {
+                if let (Some(ref spl), Some(ref sbg)) = (&self.sleeve_pipeline, &self.sleeve_bg) {
+                    rp.set_pipeline(spl);
+                    rp.set_bind_group(0, sbg, &[]);
+                    rp.set_vertex_buffer(0, self.plinth_vbuf.slice(..));
+                    rp.draw(0..6, 0..1);
+                }
+            };
+            let draw_disc = |rp: &mut wgpu::RenderPass| {
+                rp.set_pipeline(disc_pl);
+                rp.set_bind_group(0, disc_bg, &[]);
+                rp.set_vertex_buffer(0, self.disc_vbuf.slice(..));
+                rp.set_index_buffer(self.disc_ibuf.slice(..), wgpu::IndexFormat::Uint16);
+                rp.draw_indexed(0..self.disc_index_count, 0, 0..1);
+            };
+            if is_sleeve {
+                if disc_on_top { draw_sleeve(&mut rp); draw_disc(&mut rp); }
+                else { draw_disc(&mut rp); draw_sleeve(&mut rp); }
+            } else {
+                draw_disc(&mut rp);
+                rp.set_pipeline(&self.tonearm_pipeline);
+                rp.set_bind_group(0, &self.u_bg, &[]);
+                rp.set_vertex_buffer(0, self.arm_vbuf.slice(..));
+                rp.draw(0..4, 0..1);
+            }
         }
         self.queue.submit(Some(enc.finish()));
     }

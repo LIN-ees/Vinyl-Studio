@@ -3,6 +3,23 @@
 All notable user-facing changes to **Vinyl Studio** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-30
+
+### Added
+- **Glass Sleeve (`Plinth → Glass Sleeve`, config `"sleeve"`)**: sculpted `B. Liquid Glass` G2 Squircle album tile (`220 × 220 DIP`, `r = 22 DIP, n = 3.6`, lazy-compiled only when enabled; empirical `+7.88 MB` Private WS / `+4.85 MB` Shared VRAM vs `Turntable`) inside a fixed `500 × 260 DIP` runway window (zero resize during animation). Features a `7.5 DIP` sculpted refractive bevel (`0.52` vinyl-through-glass frost refraction during extraction, `mip 1.6`, `ClampToEdge`, corner-only `±0.35 px` R/B micro-dispersion), `mip 6` luminance-adaptive highlights & `10:30`-biased interior contact AO for pure black and pure white covers.
+- **Offline Low-Res SMTC Clarity Compensation**: pure-WGSL AMD FidelityFX CAS + gentle flat-zone JPEG deblocking and zero-mean micro-grain (`±0.008`, strictly active only when `upscale_ratio > 1.5`, `0.0` grain on HD covers) keep `135×135` SMTC thumbnails (e.g., NetEase) crisp with 100% zero network traffic; single-sample flat-interior fast path cuts `textureLoad`s by `3×`. *(Opt-in WinHTTP HD album art fetcher with dHash guard is planned for `v0.5.1`.)*
+- **Extract-Lift-Float Choreography & Hollow Vinyl**: deterministic `820 ms` Play (extract `±222 DIP` → lift `1.03×` → float above sleeve `198 DIP`), `580 ms` Pause, and `960 ms` Track-Switch Swap ceremony with `500 ms` debounce, `(title, artist)` dedup, and a deferred `pending_swap` buffer (`360 ms` sleeve dissolve, `440 ms` hidden disc `bake_static()`, immediate flush on pause/mode-switch). Enforces a strict `|dx_dip| >= 214.0` layer-swap invariant, smooth mid-flight reversal, and a true hollow center hole (`r_hole = 0.028`) with a softened inner-wall chamfer and subtle `α = 0.12` hole micro-shadow.
+- **Minimalist Default `PRISM` Sleeve (`VS-005`)**: dedicated `512×512` radial deep-indigo sleeve artwork with Blue Note twin-corner typography (`PRISM` bottom-left, `VS-005` bottom-right, `>= 16.3 DIP` margins, `>= +7.7 DIP` radial clearance outside the floating `99 DIP` disc, subtle `2×2` Bayer anti-banding dither), stored as an immutable fallback `TextureView` distinct from the spinning center disc label (`VS-004`).
+- **True Cross-Process Runway Click-Through & `sleeve_rect` Clamping**: tight rectangular `SetWindowRgn` (`sleeve_rect.inflate(16, 16, 26, 20)`) in both `Paused` and `Floating` states passes clicks across the `~238 DIP` empty runway straight through to other windows; screen-edge clamping, `WM_DISPLAYCHANGE`, and canonical unflipped persistence eliminate the `260 DIP` air wall and `-240 DIP` right-edge restart drift. Optional JSON-only `"sleeve_direction": "auto" | "right" | "left"` in `widget.json`.
+- **HUD Step-1 (`hud_glass.rs` Decoupled Surface Layer)**: upgraded to exact `n = 3.6` G2 Squircle (`r = 22.0 DIP` Glass Sleeve / `r = 11.5 DIP` Turntable), `94%` dark (`#14161D`) / `95%` light (`#FAF8F5`) high-opacity fill with `3.5%` artwork tint, and dual `10:30`/`4:30` prism rim highlights *(true OS `HostBackdropBrush` blur is planned for `v0.6.0`)*.
+
+### Fixed
+- **P0 Floating-Disc Shadow `tanh()` Overflow Arc**: clamped `tanh()` arguments to `[-5.0, 5.0]` with a `4.5σ` distance cutoff in `sleeve.wgsl` (and defense-in-depth clamps in `plinth.wgsl`), eliminating the 1px black dashed `NaN` arc at `x ≈ 167 / 333 DIP` during `apex_lift` / `flipped_apex`.
+- **HUD Paused Dot & Progress Bar**: paused state now retains the status dot slot in muted `#6B7280` (zero `9 DIP` subtitle jump) and renders the paused `2 px` progress bar at legible `rgba(255,255,255,0.24)` dark / `rgba(0,0,0,0.20)` light.
+- **Dual-Monitor Borderless Fullscreen Click-Back**: `fullscreen_guard.rs` re-hides the widget when clicking back into a genuinely monitor-covering borderless game on Monitor 1 (excluding desktop, shell, taskbar, own process, and normal maximized windows).
+- Eliminated a `328 KiB` binary bloat caused by `image::open` duplicating all 4 image decoders over `BufReader<File>` (reused `std::fs::read` + `image::load_from_memory`; final `v0.5.0` `vinyl-widget.exe` is `6.78 MiB` / `7,107,584 B`, including the embedded `35.3 KiB` dithered `PRISM` sleeve asset).
+- Extracted GPU resource builders (`renderer/resources.rs`), `hud_glass.rs`, and animation tick helper (`os_events.rs`) to keep every production `.rs` file `< 800` lines.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added

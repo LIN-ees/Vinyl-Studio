@@ -9,6 +9,7 @@ mod drag;
 mod fullscreen_guard;
 mod hotkey;
 mod hud;
+mod hud_glass;
 mod hud_input;
 mod hud_layout;
 mod hud_render;
@@ -18,6 +19,7 @@ mod palette;
 mod physics;
 mod renderer;
 mod shaders;
+mod sleeve;
 mod smtc;
 mod studio_ipc;
 #[cfg(test)]
@@ -29,8 +31,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bench_runner::{
-    attach_parent_console_if_cli, decode_default_cover_rgba, emit, parse_cli, run_render_audit,
-    run_smtc_live_test, BenchRunner, CliOpts,
+    attach_parent_console_if_cli, decode_default_cover_rgba, decode_default_sleeve_rgba, emit,
+    parse_cli, run_render_audit, run_smtc_live_test, BenchRunner, CliOpts,
 };
 use config::{
     resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
@@ -41,12 +43,13 @@ use hotkey::GlobalHotkey;
 use hud::HudController;
 use media_source::SessionSummary;
 use palette::VinylPalette;
-use physics::{desired_frame_interval, PlatterMotor, TonearmKinematics, VirtualGravity};
+use physics::{PlatterMotor, TonearmKinematics, VirtualGravity};
 use renderer::VinylRenderer;
+use sleeve::{window_physical_dims, SleeveState};
 use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use os_events::{configure_widget_window, show_fatal_error};
 use win32_shell::{
-    acquire_single_instance, init_dark_mode_menus, is_system_light_theme, set_hit_test_state,
+    acquire_single_instance, init_dark_mode_menus, is_system_light_theme,
     show_context_menu, SingleInstanceGuard, TrayIcon, WM_APPBAR_NOTIFY_FWD, WM_CAPTURE_LOST,
     WM_CONFIG_SYNC_FWD, WM_DISPLAY_CHANGED, WM_FULLSCREEN_CHECK_FWD, WM_HUD_SEEK, WM_MENU_ACTION,
     WM_POWER_STATE, WM_TASKBAR_CREATED, WM_THEME_CHANGED,
@@ -126,7 +129,10 @@ pub(crate) struct WidgetApp {
     pub(crate) sessions: Vec<SessionSummary>,
     pub(crate) smtc_palette: Option<VinylPalette>,
     default_cover: (u32, Vec<u8>),
+    default_sleeve: (u32, Vec<u8>),
     pub(crate) default_palette: VinylPalette,
+    pub(crate) pending_swap: Option<(Option<(u32, Vec<u8>)>, VinylPalette, bool)>,
+    pub(crate) sleeve_light_override: Option<bool>,
 
     pub(crate) motor: PlatterMotor,
     pub(crate) tonearm: TonearmKinematics,
@@ -153,6 +159,8 @@ pub(crate) struct WidgetApp {
     pub(crate) fs_guard: Option<FullscreenGuard>,
     pub(crate) hotkey: Option<GlobalHotkey>,
     pub(crate) cycle_stage: u8,
+    pub(crate) sleeve: SleeveState,
+    pub(crate) last_rgn_key: Option<(i32, i32, u32, bool)>,
 }
 
 impl WidgetApp {
@@ -201,9 +209,13 @@ impl WidgetApp {
 
     fn apply_drag_end(&mut self, end: DragEnd) -> bool {
         if let (true, Some((x, y)), false) = (end.was_drag, end.final_pos, self.cli.bench_mode) {
-            self.cfg.x = Some(x);
-            self.cfg.y = Some(y);
-            self.cfg.save(); // Save strictly ONCE after a real drag > 4px!
+            if self.cfg.plinth.is_sleeve() { self.refresh_sleeve_flip(None); }
+            let mut wr = windows::Win32::Foundation::RECT::default();
+            let (wx, wy) = match self.hwnd {
+                Some(h) if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(h, &mut wr) }.is_ok() => (wr.left, wr.top),
+                _ => (x, y),
+            };
+            self.save_canonical_window_pos(wx, wy);
         }
         end.was_drag
     }
@@ -232,20 +244,22 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         }
         let sys_dpi = unsafe { GetDpiForSystem() }.max(96);
         let eff_logical = self.cli.logical_size_override.unwrap_or(self.cfg.size_logical);
-        let phys_size = self.cli.bench_phys_size.unwrap_or_else(|| {
-            ((eff_logical as f32) * (sys_dpi as f32 / 96.0)).round() as u32
-        });
+        let (phys_w, phys_h) = if let Some(s) = self.cli.bench_phys_size {
+            (s, s)
+        } else {
+            window_physical_dims(eff_logical, sys_dpi, self.cfg.plinth.is_sleeve())
+        };
         let (x, y) = if let Some(pos) = self.cli.bench_pos {
             pos
         } else if self.cli.bench_mode {
             (40, 40)
         } else {
-            resolve_window_pos(&self.cfg, phys_size as i32, phys_size as i32)
+            resolve_window_pos(&self.cfg, phys_w as i32, phys_h as i32)
         };
 
         let attrs = WindowAttributes::default()
             .with_title(studio_ipc::WIDGET_WND_TITLE)
-            .with_inner_size(PhysicalSize::new(phys_size, phys_size))
+            .with_inner_size(PhysicalSize::new(phys_w, phys_h))
             .with_position(PhysicalPosition::new(x, y))
             .with_decorations(false)
             .with_transparent(true)
@@ -287,14 +301,14 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         emit(&format!("WIDGET_READY hwnd=0x{:X} pid={}", hwnd.0 as usize, std::process::id()));
         emit(&format!(
             "HOST_INFO pid={} dpi={} scale={:.3} phys={}x{} logical={} finish={:?} plinth={:?}",
-            std::process::id(), win_dpi, win_dpi as f64 / 96.0, phys_size, phys_size,
+            std::process::id(), win_dpi, win_dpi as f64 / 96.0, phys_w, phys_h,
             self.cfg.size_logical, self.cfg.finish, self.cfg.plinth
         ));
 
-        let renderer = match VinylRenderer::new_windowed(
+        let mut renderer = match VinylRenderer::new_windowed(
             window.clone(),
-            phys_size,
-            phys_size,
+            phys_w,
+            phys_h,
             self.cfg.finish,
             self.cfg.plinth,
             self.default_cover.0,
@@ -308,12 +322,16 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 return;
             }
         };
+        renderer.set_default_sleeve_art(self.default_sleeve.0, &self.default_sleeve.1);
         emit(&format!(
             "SURFACE_INFO exstyle=0x{ex_after:X} no_redirection_bitmap={has_no_redir} swapchain_kind=DxgiFromVisual format={:?} alpha_mode={:?} cover_fmt=Rgba8Unorm adapter={}",
             renderer.surface_format, renderer.alpha_mode, renderer.adapter_name
         ));
 
-        let no_bg = self.cli.bench_mode || self.cli.hud_preview.is_some() || self.cli.hud_cycle_test;
+        let no_bg = self.cli.bench_mode
+            || self.cli.hud_preview.is_some()
+            || self.cli.hud_cycle_test
+            || self.cli.sleeve_phase.is_some();
         let tray = if !no_bg { Some(TrayIcon::new(hwnd, "Vinyl Studio")) } else { None };
         let fs_guard = if !no_bg { Some(FullscreenGuard::install(hwnd)) } else { None };
         let hotkey = if !no_bg {
@@ -341,7 +359,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             self.cfg.always_on_top,
             is_system_light_theme(),
             self.cfg.show_hover_hud,
-            self.cfg.plinth.has_plinth(),
+            self.layout_mode(),
         );
 
         self.window = Some(window);
@@ -357,6 +375,11 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         self.bench = BenchRunner::new(self.last_step);
 
         self.init_cli_modes();
+        if self.cfg.plinth.is_sleeve() && self.cli.hud_preview.is_none() && self.cli.sleeve_phase.is_none() {
+            self.sleeve.snap(self.is_effectively_playing());
+            self.refresh_sleeve_flip(None);
+        }
+        self.sync_sleeve_window_rgn(true);
 
         if self.cfg.auto_hide_fullscreen {
             if let Some(ref g) = self.fs_guard {
@@ -398,6 +421,15 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                         self.tonearm.command_park();
                     }
                 }
+                if self.cfg.plinth.is_sleeve() {
+                    let eff_play = self.is_effectively_playing();
+                    if !eff_play { self.flush_pending_cover_swap(); }
+                    self.sleeve.set_playing(eff_play);
+                    if snap.has_session {
+                        let _ = self.sleeve.notify_track_change(&snap.title, &snap.artist, Instant::now());
+                    }
+                    self.sync_sleeve_window_rgn(false);
+                }
                 self.last_step = Instant::now();
                 self.next_frame = self.last_step;
                 self.sync_shell_state();
@@ -406,29 +438,31 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, snap.timeline_updated_ms); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
-                self.smtc_palette = Some(palette);
                 self.last_step = Instant::now();
                 self.next_frame = self.last_step;
-                if let Some(ref mut r) = self.renderer {
-                    r.set_cover_and_palette(size, &rgba, palette);
+                if self.cfg.plinth.is_sleeve() && self.sleeve.is_swapping() {
+                    self.pending_swap = Some((Some((size, rgba)), palette, false));
+                } else {
+                    self.smtc_palette = Some(palette);
+                    if let Some(ref mut r) = self.renderer { r.set_cover_and_palette(size, &rgba, palette); }
                 }
-                if self.currently_visible {
-                    self.draw_now();
-                }
+                if self.currently_visible { self.draw_now(); }
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
-                self.smtc_palette = None;
                 self.last_step = Instant::now();
                 self.next_frame = self.last_step;
-                if let Some(ref mut r) = self.renderer {
-                    r.set_cover_and_palette(self.default_cover.0, &self.default_cover.1, self.default_palette);
+                if self.cfg.plinth.is_sleeve() && self.sleeve.is_swapping() {
+                    self.pending_swap = Some((None, self.default_palette, true));
+                } else {
+                    self.smtc_palette = None;
+                    if let Some(ref mut r) = self.renderer {
+                        r.set_cover_and_palette_ex(self.default_cover.0, &self.default_cover.1, self.default_palette, false);
+                    }
                 }
-                if self.currently_visible {
-                    self.draw_now();
-                }
+                if self.currently_visible { self.draw_now(); }
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
@@ -526,19 +560,24 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     let was_drag = self.apply_drag_end(end);
                     if !was_drag {
                         // Single click (<= 4px) NEVER writes widget.json!
-                        let now = Instant::now();
-                        let is_dbl = self
-                            .last_click
-                            .map(|(t, p)| {
-                                now.duration_since(t) < Duration::from_millis(400)
-                                    && (self.cursor_pos.0 - p.0).hypot(self.cursor_pos.1 - p.1) < 5.0
-                            })
-                            .unwrap_or(false);
-                        if is_dbl {
+                        if self.is_cursor_on_exposed_sleeve_disc() {
                             self.last_click = None;
                             self.toggle_play();
                         } else {
-                            self.last_click = Some((now, self.cursor_pos));
+                            let now = Instant::now();
+                            let is_dbl = self
+                                .last_click
+                                .map(|(t, p)| {
+                                    now.duration_since(t) < Duration::from_millis(400)
+                                        && (self.cursor_pos.0 - p.0).hypot(self.cursor_pos.1 - p.1) < 5.0
+                                })
+                                .unwrap_or(false);
+                            if is_dbl {
+                                self.last_click = None;
+                                self.toggle_play();
+                            } else {
+                                self.last_click = Some((now, self.cursor_pos));
+                            }
                         }
                     }
                 }
@@ -608,46 +647,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 }
             }
         }
-        if self.is_animating() {
-            if now >= self.next_frame {
-                let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
-                self.last_step = now;
-                self.accum_time += dt;
-                self.motor.step(dt);
-                self.tonearm.step(dt);
-                if self.cfg.finish == FinishKind::Liquid {
-                    self.gravity.step(dt, self.motor.visual_omega);
-                }
-                let crossfading = if let Some(ref mut r) = self.renderer {
-                    r.step_crossfade(dt);
-                    r.is_crossfading()
-                } else {
-                    false
-                };
-                set_hit_test_state(
-                    self.tonearm.display_angle(self.motor.theta),
-                    self.cfg.click_through_locked,
-                    self.cfg.plinth.has_plinth(),
-                );
-                self.draw_now();
-                let step = if crossfading {
-                    Duration::from_nanos(16_666_667)
-                } else {
-                    desired_frame_interval(
-                        self.cfg.speed_preset,
-                        self.cfg.finish,
-                        self.motor.is_steady_speed(),
-                        self.tonearm.is_tracking(),
-                        self.gravity.should_step_fluid(),
-                        self.cfg.adaptive_30fps,
-                    )
-                };
-                self.next_frame += step;
-                if self.next_frame < now {
-                    self.next_frame = now + step;
-                }
-            }
-        }
+        self.tick_animation(now);
         let drag_wake = self.drag.is_tracking().then(|| now + Duration::from_millis(8));
         let mut next_wake: Option<Instant> = drag_wake;
         if self.is_animating() {
@@ -672,10 +672,11 @@ fn main() {
     }
     let cli = parse_cli();
     let default_cover = decode_default_cover_rgba();
+    let default_sleeve = decode_default_sleeve_rgba();
     let default_palette = VinylRenderer::default_palette_for_cover(&default_cover.1, default_cover.0);
 
     if let Some(ref dir) = cli.render_audit_dir {
-        run_render_audit(dir, &default_cover);
+        run_render_audit(dir, &default_cover, &default_sleeve);
         return;
     }
     if cli.smtc_live_test {
@@ -726,7 +727,10 @@ fn main() {
         sessions: Vec::new(),
         smtc_palette: None,
         default_cover,
+        default_sleeve,
         default_palette,
+        pending_swap: None,
+        sleeve_light_override: None,
         motor,
         tonearm: TonearmKinematics::default(),
         gravity: VirtualGravity::default(),
@@ -750,6 +754,8 @@ fn main() {
         fs_guard: None,
         hotkey: None,
         cycle_stage: 0,
+        sleeve: SleeveState::default(),
+        last_rgn_key: None,
     };
     event_loop.run_app(&mut app).expect("run_app");
 }

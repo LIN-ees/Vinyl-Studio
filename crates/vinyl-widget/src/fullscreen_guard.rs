@@ -16,7 +16,9 @@ use windows::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowRect, PostMessageW, WM_APP,
+    GetClassNameW, GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowLongW,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, PostMessageW,
+    GWL_STYLE, WM_APP, WS_CAPTION,
 };
 
 pub const WM_APPBAR_CALLBACK: u32 = WM_APP + 10;
@@ -50,16 +52,25 @@ pub fn is_quns_fullscreen(state: QUERY_USER_NOTIFICATION_STATE) -> bool {
 }
 
 /// Pure state combiner: OR union so `ABN_FULLSCREENAPP(TRUE)` is never vetoed by `QUNS` lag or
-/// borderless F11 video. When a foreground change occurs and neither `QUNS` nor the new foreground
-/// window covers the monitor, clears stale `appbar_fs` so the widget never gets stuck hidden.
+/// borderless F11 video. On foreground changes:
+/// - If the newly focused window genuinely covers a monitor (excluding desktop/shell/own/maximized
+///   windows), re-activates suppression so clicking back into a borderless game on Monitor 1 hides
+///   the widget even without Explorer re-sending `ABN_FULLSCREENAPP(TRUE)`.
+/// - Otherwise if `QUNS` is also clear, clears stale `appbar_fs` so the widget never gets stuck.
 pub fn compute_fullscreen_state(
     appbar_fs: bool,
     quns_fs: bool,
     fg_covers_monitor: bool,
     from_fg_event: bool,
 ) -> (bool, bool) {
-    let next_appbar = if from_fg_event && appbar_fs && !quns_fs && !fg_covers_monitor {
-        false
+    let next_appbar = if from_fg_event {
+        if fg_covers_monitor {
+            true
+        } else if !quns_fs {
+            false
+        } else {
+            appbar_fs
+        }
     } else {
         appbar_fs
     };
@@ -77,7 +88,22 @@ fn query_quns_fullscreen() -> bool {
 fn foreground_covers_monitor(own_hwnd: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.is_invalid() || fg == own_hwnd {
+        if fg.is_invalid()
+            || fg == own_hwnd
+            || fg == GetDesktopWindow()
+            || fg == GetShellWindow()
+            || !IsWindowVisible(fg).as_bool()
+            || IsIconic(fg).as_bool()
+        {
+            return false;
+        }
+        let mut fg_pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut fg_pid));
+        if fg_pid == std::process::id() {
+            return false;
+        }
+        let style = GetWindowLongW(fg, GWL_STYLE) as u32;
+        if IsZoomed(fg).as_bool() && (style & WS_CAPTION.0) == WS_CAPTION.0 {
             return false;
         }
         let mut cls_buf = [0u16; 64];

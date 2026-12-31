@@ -69,6 +69,7 @@ pub const CMD_PLINTH_ALUMINUM: usize = 252;
 pub const CMD_PLINTH_WALNUT: usize = 253;
 pub const CMD_PLINTH_ACRYLIC: usize = 254;
 pub const CMD_PLINTH_SPACE_GRAY: usize = 255;
+pub const CMD_PLINTH_SLEEVE: usize = 256;
 pub const CMD_SPEED_6: usize = 301;
 pub const CMD_SPEED_12: usize = 302;
 pub const CMD_SPEED_33: usize = 303;
@@ -97,11 +98,20 @@ pub const CMD_SRC_UNBLOCK_MAX: usize = 690;
 static ARM_ANGLE_BITS: AtomicU32 = AtomicU32::new(0);
 static CLICK_THROUGH_LOCKED: AtomicBool = AtomicBool::new(false);
 static HAS_PLINTH: AtomicBool = AtomicBool::new(false);
+static SLEEVE_ACTIVE: AtomicBool = AtomicBool::new(false);
+static SLEEVE_FLIPPED: AtomicBool = AtomicBool::new(false);
+static SLEEVE_DISC_CX_BITS: AtomicU32 = AtomicU32::new(0);
 
 pub fn set_hit_test_state(arm_angle: f32, locked: bool, has_plinth: bool) {
     ARM_ANGLE_BITS.store(arm_angle.to_bits(), Ordering::Relaxed);
     CLICK_THROUGH_LOCKED.store(locked, Ordering::Relaxed);
     HAS_PLINTH.store(has_plinth, Ordering::Relaxed);
+}
+
+pub fn set_sleeve_hit_test(active: bool, flipped: bool, disc_cx: f32) {
+    SLEEVE_ACTIVE.store(active, Ordering::Relaxed);
+    SLEEVE_FLIPPED.store(flipped, Ordering::Relaxed);
+    SLEEVE_DISC_CX_BITS.store(disc_cx.to_bits(), Ordering::Relaxed);
 }
 
 #[derive(Clone)]
@@ -386,18 +396,21 @@ pub fn show_context_menu(hwnd: HWND) {
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Finish"));
         }
 
-        // Plinth submenu (naked + 4 hardware skins)
+        // Plinth submenu (naked + 4 hardware skins + Sleeve Mode)
         if let Ok(sub) = CreatePopupMenu() {
             let pn = if st.plinth == PlinthKind::None { MF_CHECKED } else { MF_UNCHECKED };
             let pa = if st.plinth == PlinthKind::Aluminum { MF_CHECKED } else { MF_UNCHECKED };
             let ps = if st.plinth == PlinthKind::SpaceGray { MF_CHECKED } else { MF_UNCHECKED };
             let pw = if st.plinth == PlinthKind::Walnut { MF_CHECKED } else { MF_UNCHECKED };
             let pk = if st.plinth == PlinthKind::Acrylic { MF_CHECKED } else { MF_UNCHECKED };
+            let psl = if st.plinth == PlinthKind::Sleeve { MF_CHECKED } else { MF_UNCHECKED };
             let _ = AppendMenuW(sub, MF_STRING | pn, CMD_PLINTH_NONE, w!("None (Naked)"));
             let _ = AppendMenuW(sub, MF_STRING | pa, CMD_PLINTH_ALUMINUM, w!("Aluminum"));
             let _ = AppendMenuW(sub, MF_STRING | ps, CMD_PLINTH_SPACE_GRAY, w!("Space Gray"));
             let _ = AppendMenuW(sub, MF_STRING | pw, CMD_PLINTH_WALNUT, w!("Walnut"));
             let _ = AppendMenuW(sub, MF_STRING | pk, CMD_PLINTH_ACRYLIC, w!("Acrylic (Smoked)"));
+            let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(sub, MF_STRING | psl, CMD_PLINTH_SLEEVE, w!("Glass Sleeve"));
             let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Plinth"));
         }
 
@@ -504,8 +517,15 @@ extern "system" fn widget_subclass_proc(
                 let ny = 1.0 - ((sy - rc.top) as f32 / h) * 2.0;
                 let ang = f32::from_bits(ARM_ANGLE_BITS.load(Ordering::Relaxed));
                 let has_plinth = HAS_PLINTH.load(Ordering::Relaxed);
-                // Return HTCLIENT (NOT HTCAPTION) so double-click & right-click stay intact!
-                if hit_test_ndc(nx, ny, ang, has_plinth) {
+                // Return HTCLIENT (NOT HTCAPTION) so double-click, right-click & non-blocking drag stay intact!
+                let hit = if SLEEVE_ACTIVE.load(Ordering::Relaxed) {
+                    let flipped = SLEEVE_FLIPPED.load(Ordering::Relaxed);
+                    let disc_cx = f32::from_bits(SLEEVE_DISC_CX_BITS.load(Ordering::Relaxed));
+                    crate::sleeve::hit_test_sleeve(nx, ny, disc_cx, flipped)
+                } else {
+                    hit_test_ndc(nx, ny, ang, has_plinth)
+                };
+                if hit {
                     return LRESULT(HTCLIENT as isize);
                 }
                 return LRESULT(HTTRANSPARENT as isize);

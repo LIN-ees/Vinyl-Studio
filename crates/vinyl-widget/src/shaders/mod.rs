@@ -8,6 +8,7 @@ const BLIT_MIP_BODY: &str = include_str!("blit_mip.wgsl");
 const FLUID_BODY: &str = include_str!("fluid.wgsl");
 const SHADOW_BODY: &str = include_str!("shadow.wgsl");
 const PLINTH_BODY: &str = include_str!("plinth.wgsl");
+const SLEEVE_BODY: &str = include_str!("sleeve.wgsl");
 const DISC_BODY: &str = include_str!("disc.wgsl");
 const DISC_LIQUID_BLOCK: &str = include_str!("disc_liquid.wgsl");
 const DISC_HOLO_BLOCK: &str = include_str!("disc_holo.wgsl");
@@ -32,6 +33,10 @@ pub fn shadow_wgsl() -> String {
 
 pub fn plinth_wgsl() -> String {
     format!("{COMMON_WGSL}\n{PLINTH_BODY}")
+}
+
+pub fn sleeve_wgsl() -> String {
+    format!("{COMMON_WGSL}\n{SLEEVE_BODY}")
 }
 
 pub fn disc_wgsl(finish: FinishKind) -> String {

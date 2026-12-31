@@ -16,11 +16,17 @@ pub(crate) fn render_audit_png(
 ) -> (bool, bool, bool, u8) {
     renderer.set_plinth(plinth);
     renderer.set_finish(finish);
+    let rt_w = if plinth.is_sleeve() {
+        ((BAKE_SIZE as f32) * crate::sleeve::SLEEVE_ASPECT).round() as u32
+    } else {
+        BAKE_SIZE
+    };
+    let rt_h = BAKE_SIZE;
     let rt = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("audit-rt"),
         size: wgpu::Extent3d {
-            width: BAKE_SIZE,
-            height: BAKE_SIZE,
+            width: rt_w,
+            height: rt_h,
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
@@ -35,10 +41,12 @@ pub(crate) fn render_audit_png(
     let fluid_step = finish == FinishKind::Liquid;
     renderer.render_to_view(&view, theta, 0.6283185, arm_angle, lift_height, 1.25, 0.0, 0.0, 0.35, fluid_step, true);
 
-    let row_bytes = BAKE_SIZE * 4;
+    // Align bytes_per_row to 256 (required by DX12 copy_texture_to_buffer for non-512 widths like 737).
+    let unpadded = rt_w * 4;
+    let padded = unpadded.div_ceil(256) * 256;
     let read_buf = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("audit-buf"),
-        size: (row_bytes * BAKE_SIZE) as u64,
+        size: (padded * rt_h) as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -49,13 +57,13 @@ pub(crate) fn render_audit_png(
             buffer: &read_buf,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(row_bytes),
-                rows_per_image: Some(BAKE_SIZE),
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(rt_h),
             },
         },
         wgpu::Extent3d {
-            width: BAKE_SIZE,
-            height: BAKE_SIZE,
+            width: rt_w,
+            height: rt_h,
             depth_or_array_layers: 1,
         },
     );
@@ -64,42 +72,53 @@ pub(crate) fn render_audit_png(
     slice.map_async(wgpu::MapMode::Read, |_| {});
     let _ = renderer.device.poll(wgpu::PollType::wait_indefinitely());
     let data = slice.get_mapped_range();
-    let mut straight = vec![0u8; data.len()];
-    for (dst, src) in straight.chunks_exact_mut(4).zip(data.chunks_exact(4)) {
-        let a = src[3];
-        if a == 0 || a == 255 {
-            dst.copy_from_slice(src);
-        } else {
-            let af = a as f32 / 255.0;
-            dst[0] = ((src[0] as f32 / af).min(255.0)) as u8;
-            dst[1] = ((src[1] as f32 / af).min(255.0)) as u8;
-            dst[2] = ((src[2] as f32 / af).min(255.0)) as u8;
-            dst[3] = a;
+    let mut straight = vec![0u8; (unpadded * rt_h) as usize];
+    for y in 0..rt_h {
+        let src_row = &data[(y * padded) as usize..(y * padded + unpadded) as usize];
+        let dst_row = &mut straight[(y * unpadded) as usize..((y + 1) * unpadded) as usize];
+        for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+            let a = src[3];
+            if a == 0 || a == 255 {
+                dst.copy_from_slice(src);
+            } else {
+                let af = a as f32 / 255.0;
+                dst[0] = ((src[0] as f32 / af).min(255.0)) as u8;
+                dst[1] = ((src[1] as f32 / af).min(255.0)) as u8;
+                dst[2] = ((src[2] as f32 / af).min(255.0)) as u8;
+                dst[3] = a;
+            }
         }
     }
-    let px = |x: u32, y: u32| straight[((y * BAKE_SIZE + x) * 4 + 3) as usize];
-    let last = BAKE_SIZE - 1;
-    let mid = BAKE_SIZE / 2;
-    let corners_ok = px(0, 0) == 0 && px(last, 0) == 0 && px(0, last) == 0 && px(last, last) == 0;
+    let px = |x: u32, y: u32| straight[((y * rt_w + x) * 4 + 3) as usize];
+    let last_x = rt_w - 1;
+    let last_y = rt_h - 1;
+    let mid_x = rt_w / 2;
+    let mid_y = rt_h / 2;
+    let center_x = if plinth.is_sleeve() {
+        let scx = renderer.sleeve_state.0;
+        (((scx / crate::sleeve::SLEEVE_ASPECT) * 0.5 + 0.5) * (rt_w as f32)).round().clamp(0.0, last_x as f32) as u32
+    } else {
+        mid_x
+    };
+    let corners_ok = px(0, 0) == 0 && px(last_x, 0) == 0 && px(0, last_y) == 0 && px(last_x, last_y) == 0;
     let midpoints_ok =
-        px(mid, 0) == 0 && px(mid, last) == 0 && px(0, mid) == 0 && px(last, mid) == 0;
+        px(mid_x, 0) == 0 && px(mid_x, last_y) == 0 && px(0, mid_y) == 0 && px(last_x, mid_y) == 0;
     let mut borders_max_alpha = 0u8;
-    for i in 0..BAKE_SIZE {
-        borders_max_alpha = borders_max_alpha
-            .max(px(i, 0))
-            .max(px(i, last))
-            .max(px(0, i))
-            .max(px(last, i));
+    for x in 0..rt_w {
+        borders_max_alpha = borders_max_alpha.max(px(x, 0)).max(px(x, last_y));
+    }
+    for y in 0..rt_h {
+        borders_max_alpha = borders_max_alpha.max(px(0, y)).max(px(last_x, y));
     }
     let edges_ok = midpoints_ok && borders_max_alpha == 0;
-    let center_ok = px(mid, mid) > 240;
+    let center_ok = px(center_x, mid_y) > 240;
     drop(data);
     read_buf.unmap();
 
     if let Some(parent) = out_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let img = image::RgbaImage::from_raw(BAKE_SIZE, BAKE_SIZE, straight).expect("rgba image");
+    let img = image::RgbaImage::from_raw(rt_w, rt_h, straight).expect("rgba image");
     img.save(out_path).expect("save audit png");
     (corners_ok, edges_ok, center_ok, borders_max_alpha)
 }

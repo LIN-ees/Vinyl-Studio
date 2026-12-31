@@ -42,8 +42,8 @@
 
 ## Highlights
 
-- **Featherweight Native Widget (`6.68 MiB`)**: Runs as a single Rust + DirectX 12 process with **zero** bundled WebView2/Electron runtime and **`0.0%` idle CPU / GPU**.
-- **Tactile Finishes & Plinths**: Switch between `Classic`, inertial `Liquid` (sloshes when dragged), `Holo`, and `Pearl` — naked or seated on `Aluminum`, `Space Gray`, `Walnut`, or smoked `Acrylic`.
+- **Featherweight Native Widget (`6.78 MiB`)**: Runs as a single Rust + DirectX 12 process with **zero** bundled WebView2/Electron runtime and **`0.0%` idle CPU / GPU**.
+- **Tactile Finishes, Plinths & Glass Sleeve**: Switch between `Classic`, inertial `Liquid` (sloshes when dragged), `Holo`, and `Pearl` — naked, seated on `Aluminum`, `Space Gray`, `Walnut`, or smoked `Acrylic`, or displayed as a **Glass Sleeve** (sculpted `B. Liquid Glass` album tile with `7.5 DIP` refractive bevel, Extract-Lift-Float vinyl rotation with hollow center hole, and true cross-process click-through across the `~238 DIP` runway).
 - **Smart Hover Controls**: A calm, lazy-loaded hover pill displays track info, artwork-matched accent color, smooth `350 ms` linear-light track-switch dissolve with OKLab highlight interpolation, expandable seek scrubbing with live timecode, and click-title-to-focus player.
 - **Built for Everyday Windows**: Automatic SMTC sync, browser-tab blocking, tray left-click show/hide, opt-in global hotkey, event-driven fullscreen auto-sleep, click-through lock with adaptive high-DPI tray unlock, Explorer-restart recovery, off-screen monitor rescue, and optional portable mode.
 - **Restrained by Design**: No scrolling lyrics, no flashy spectrum bars, no telemetry, no accounts, and a muted-by-default **Appearance Studio** that exits cleanly when closed.
@@ -62,12 +62,12 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 ### Portable Zip
 
-1. Download `VinylStudio-v0.4.0-win64-portable.zip` from [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest).
+1. Download `VinylStudio-v0.5.0-win64-portable.zip` from [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest).
 2. Extract anywhere and run `vinyl-widget.exe`. *(Optional: create an empty `portable.flag` beside it to store settings in `.\data\`.)*
 
 > **Windows SmartScreen note:** Release binaries are built automatically by GitHub Actions from public source without a commercial EV code-signing certificate. If SmartScreen warns on first launch, verify the hash below against `SHA256SUMS.txt` and click **More info → Run anyway**.
 > ```powershell
-> Get-FileHash .\VinylStudio-v0.4.0-win64-portable.zip -Algorithm SHA256
+> Get-FileHash .\VinylStudio-v0.5.0-win64-portable.zip -Algorithm SHA256
 > ```
 
 **Requirements:** Windows 10/11 (x64) with DirectX 12 & DirectComposition. Microsoft Edge WebView2 Runtime is only needed when opening **Appearance Studio...**.
@@ -109,6 +109,10 @@ Vinyl Studio tracks any player implementing Windows **SMTC** with zero polling. 
 >   ```json
 >   "toggle_hotkey": "Ctrl+Alt+Shift+V"
 >   ```
+> - **Glass Sleeve & Slide Direction** (`Plinth → Glass Sleeve`): frames artwork in a sculpted `B. Liquid Glass` Squircle tile (`r = 22 DIP, n = 3.6`) with a `7.5 DIP` refractive bevel (`0.52` vinyl-through-glass frost refraction during extraction, corner-only `±0.35 px` micro-dispersion). Pressing play runs an `820 ms` Extract-Lift-Float sequence placing the hollow-center vinyl above the sleeve (`580 ms` tuck-back on pause; `960 ms` track-switch swap with `500 ms` debounce). In both settled states, the `~238 DIP` transparent runway clicks straight through to other windows (`SetWindowRgn`). **Low-res SMTC cover & HUD note:** `v0.5.0` stays 100% offline with zero network traffic — upscaled `135×135` SMTC thumbnails (e.g., NetEase) are sharpened purely on GPU via WGSL AMD FidelityFX CAS + gentle flat-zone deblocking and subtle zero-mean micro-grain (`upscale_ratio > 1.5`, `0.0` grain on HD covers). Opt-in WinHTTP HD artwork fetching (off by default) with dHash mismatch protection is planned for `v0.5.1`. The hover HUD uses a `94%` high-opacity Squircle pill (`r = 22 DIP, n = 3.6`) with dual `10:30`/`4:30` prism rims so text stays razor-crisp over code editors; true OS-level `HostBackdropBrush` blur is planned for `v0.6.0`. Slide direction defaults to `"auto"` (flips automatically toward the larger screen edge) and can be pinned in `widget.json`:
+>   ```json
+>   "sleeve_direction": "auto" // "auto" | "right" | "left"
+>   ```
 
 ---
 
@@ -116,18 +120,18 @@ Vinyl Studio tracks any player implementing Windows **SMTC** with zero polling. 
 
 Measured on a real Windows 11 desktop (`2560×1440 @ 240 Hz`, `120 DPI / 1.25×`, `Intel(R) UHD Graphics` DX12). Full logs: [`bench/V031_REPORT.md`](bench/V031_REPORT.md) and [`bench/bench1b-desktop/BENCH1B_REPORT.md`](bench/bench1b-desktop/BENCH1B_REPORT.md).
 
-### `v0.4.0` Resident Widget (`325×325` physical · `Holo`)
+### `v0.5.0` Resident Widget (`625×325` Glass Sleeve / `325×325` Square · `Pearl` / `Holo`)
 
-| Metric | Idle (unhovered) | After HUD Show → Hide (8s) |
+| Metric | Glass Sleeve Paused Idle | Turntable Idle (`v0.4.0`) |
 | :--- | :---: | :---: |
-| Executable size (`vinyl-widget.exe`) | **`6.68 MiB`** (`7,003,648 B`) | — |
+| Executable size (`vinyl-widget.exe`) | **`6.78 MiB`** (`7,107,584 B`, `+101.5 KiB`) | `6.68 MiB` (`7,003,648 B`) |
 | Processes / WebView2 DLLs | **`1`** / **`0`** | **`1`** / **`0`** |
-| Private Working Set | **`97.31 MB`** | `97.55 → 101.02 MB` (`+3.47 MB`) |
-| Shared VRAM (iGPU) | **`82.22 MB`** | `82.09 → 82.09 MB` (**`+0.00 MB`**) |
+| Private Working Set | **`105.19 MB`** (`+7.88 MB` vs Turntable) | `97.31 MB` |
+| Shared VRAM (iGPU) | **`87.07 MB`** (`+4.85 MB` vs Turntable) | `82.22 MB` |
 | CPU (single-core avg) / GPU 3D % | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
 
 > **Why ~97 MB Private WS / ~82 MB Shared VRAM?**
-> App-owned textures, mipmaps, and lazy fluid buffers occupy **`< 4 MB`**. On first track cover change, the optional `1.31 MiB` (`512×512` 3-mip) crossfade texture is lazily allocated (`+0.00 MB` on boot/idle; empirical DX12 heap suballocation net delta `~0.2 MB`). The remaining footprint is the inherent Windows DX12 runtime + Intel user-mode driver + DirectComposition swapchain baseline.
+> App-owned textures, mipmaps, and lazy fluid buffers occupy **`< 4 MB`**. `Glass Sleeve` shaders and sleeve textures are lazily compiled/loaded **only** when `Glass Sleeve` is enabled (measured `+7.88 MB` Private WS / `+4.85 MB` Shared VRAM for the wider `625×325` swapchain & sleeve pipeline). On first track cover change, the optional `1.31 MiB` (`512×512` 3-mip) crossfade texture is lazily allocated (`+0.00 MB` on boot/idle; empirical DX12 heap suballocation net delta `~0.2 MB`). The remaining footprint is the inherent Windows DX12 runtime + Intel user-mode driver + DirectComposition swapchain baseline.
 
 ### Architecture Showdown (`Bench 1b` · `512×512` · Same Machine)
 

@@ -1,7 +1,12 @@
 //! Menu command dispatch, shell/tray synchronization, config persistence, and Studio IPC sync.
 
+use windows::Win32::Foundation::RECT;
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOWNOACTIVATE,
+};
 use winit::dpi::PhysicalSize;
 use winit::event_loop::ActiveEventLoop;
 use winit::window::WindowLevel;
@@ -11,19 +16,24 @@ use crate::bench_runner::emit;
 use crate::config::{
     FinishKind, PlinthKind, SpeedPreset, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
-use crate::hud::build_hud_data;
+use crate::hud::{build_hud_data, VisualLayoutMode};
 use crate::hud_render::HudRenderData;
 use crate::media_source::handle_media_source_cmd;
+use crate::sleeve::{
+    apply_sleeve_window_rgn, canonical_unflipped_x, resolve_sleeve_flipped, sleeve_left_offset_px,
+    window_physical_dims, REF_H_DIP, SLEEVE_SIZE_DIP,
+};
 use crate::smtc::SmtcCommand;
 use crate::studio_ipc;
 use crate::win32_shell::{
     apply_click_through_style, is_system_light_theme, set_hit_test_state, set_menu_state,
-    MenuState, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID, CMD_FINISH_PEARL,
-    CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC, CMD_PLINTH_ALUMINUM,
-    CMD_PLINTH_NONE, CMD_PLINTH_SPACE_GRAY, CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200,
-    CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12, CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART,
-    CMD_TOGGLE_AUTO_HIDE_FS, CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK,
-    CMD_TOGGLE_TOPMOST, CMD_TOGGLE_VISIBILITY,
+    set_sleeve_hit_test, MenuState, CMD_FINISH_CLASSIC, CMD_FINISH_HOLO, CMD_FINISH_LIQUID,
+    CMD_FINISH_PEARL, CMD_NEXT, CMD_OPEN_STUDIO, CMD_PLAY_PAUSE, CMD_PLINTH_ACRYLIC,
+    CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE, CMD_PLINTH_SLEEVE, CMD_PLINTH_SPACE_GRAY,
+    CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
+    CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_AUTO_HIDE_FS,
+    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    CMD_TOGGLE_VISIBILITY,
 };
 use crate::WidgetApp;
 
@@ -62,6 +72,126 @@ impl WidgetApp {
         }
     }
 
+    pub(crate) fn layout_mode(&self) -> VisualLayoutMode {
+        VisualLayoutMode::from_plinth(self.cfg.plinth, self.sleeve.flipped)
+    }
+
+    pub(crate) fn save_canonical_window_pos(&mut self, win_x: i32, win_y: i32) {
+        if self.cli.bench_mode { return; }
+        let save_x = if self.cfg.plinth.is_sleeve() {
+            if let Some(hwnd) = self.hwnd {
+                let mut wr = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                    canonical_unflipped_x(win_x, wr.right - wr.left, wr.bottom - wr.top, self.sleeve.flipped)
+                } else { win_x }
+            } else { win_x }
+        } else { win_x };
+        self.cfg.x = Some(save_x);
+        self.cfg.y = Some(win_y);
+        self.cfg.save();
+    }
+
+    pub(crate) fn flush_pending_cover_swap(&mut self) {
+        let Some((cov_opt, pal, is_default)) = self.pending_swap.take() else { return };
+        if is_default {
+            self.smtc_palette = None;
+            if let Some(ref mut r) = self.renderer {
+                r.set_cover_and_palette_ex(self.default_cover.0, &self.default_cover.1, self.default_palette, false);
+            }
+        } else if let Some((sz, rgba)) = cov_opt {
+            self.smtc_palette = Some(pal);
+            if let Some(ref mut r) = self.renderer {
+                r.set_cover_and_palette_ex(sz, &rgba, pal, true);
+            }
+        }
+    }
+
+    pub(crate) fn sync_sleeve_hit_and_renderer(&mut self) {
+        let is_sleeve = self.cfg.plinth.is_sleeve();
+        let is_light = self.sleeve_light_override.unwrap_or_else(is_system_light_theme);
+        set_sleeve_hit_test(is_sleeve, self.sleeve.flipped, self.sleeve.disc_cx());
+        if let Some(ref mut r) = self.renderer {
+            r.set_sleeve_state(self.sleeve.render_state(is_light));
+        }
+    }
+
+    pub(crate) fn sync_sleeve_window_rgn(&mut self, force: bool) {
+        let Some(hwnd) = self.hwnd else { return };
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let mut wr = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut wr) }.is_err() { return; }
+        let w = (wr.right - wr.left).max(1);
+        let h = (wr.bottom - wr.top).max(1);
+        if !self.cfg.plinth.is_sleeve() || self.sleeve.is_animating() {
+            if self.last_rgn_key.is_some() || force {
+                apply_sleeve_window_rgn(hwnd, w, h, dpi, None);
+                self.last_rgn_key = None;
+            }
+            return;
+        }
+        let key = (w, h, dpi, self.sleeve.flipped);
+        if force || self.last_rgn_key != Some(key) {
+            apply_sleeve_window_rgn(hwnd, w, h, dpi, Some(self.sleeve.flipped));
+            self.last_rgn_key = Some(key);
+        }
+    }
+
+    pub(crate) fn monitor_work_for_hwnd(hwnd: windows::Win32::Foundation::HWND) -> (i32, i32, i32, i32) {
+        let mon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(mon, &mut mi) }.as_bool() {
+            (mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom)
+        } else {
+            (0, 0, 1920, 1080)
+        }
+    }
+
+    /// Re-evaluates multi-monitor Sleeve auto-flip while keeping the cardboard sleeve stationary!
+    pub(crate) fn refresh_sleeve_flip(&mut self, anchor_sleeve_left_override: Option<i32>) {
+        if !self.cfg.plinth.is_sleeve() {
+            return;
+        }
+        let Some(hwnd) = self.hwnd else { return };
+        let mut wr = RECT::default();
+        if unsafe { GetWindowRect(hwnd, &mut wr) }.is_err() {
+            return;
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+        let scale_px = dpi as f32 / 96.0;
+        let (want_w, want_h) = window_physical_dims(self.cfg.size_logical, dpi, true);
+        let sleeve_w = ((SLEEVE_SIZE_DIP / REF_H_DIP) * (want_h as f32)).round() as i32;
+        let (wl, _wt, wright, _wb) = Self::monitor_work_for_hwnd(hwnd);
+
+        let cur_sleeve_left = anchor_sleeve_left_override
+            .unwrap_or_else(|| wr.left + sleeve_left_offset_px(want_w as i32, want_h as i32, self.sleeve.flipped));
+        let next_flip = resolve_sleeve_flipped(self.cfg.sleeve_direction, cur_sleeve_left, sleeve_w, wl, wright, scale_px);
+        let changed = next_flip != self.sleeve.flipped;
+        self.sleeve.flipped = next_flip;
+        let new_win_x = cur_sleeve_left - sleeve_left_offset_px(want_w as i32, want_h as i32, next_flip);
+        if changed || anchor_sleeve_left_override.is_some() {
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd, None, new_win_x, wr.top, want_w as i32, want_h as i32,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if let Some(ref mut r) = self.renderer {
+                r.resize(want_w, want_h);
+            }
+            self.sync_sleeve_hit_and_renderer();
+            let mode = self.layout_mode();
+            if let Some(ref mut h) = self.hud {
+                h.sync_layout_mode(mode);
+            }
+            self.sync_sleeve_window_rgn(true);
+        }
+    }
+
+    pub(crate) fn is_cursor_on_exposed_sleeve_disc(&self) -> bool { false }
+
     pub(crate) fn sync_shell_state(&mut self) {
         let locked = self.cfg.click_through_locked;
         set_hit_test_state(
@@ -69,6 +199,7 @@ impl WidgetApp {
             locked,
             self.cfg.plinth.has_plinth(),
         );
+        self.sync_sleeve_hit_and_renderer();
         set_menu_state(MenuState {
             is_playing: self.is_effectively_playing(),
             has_session: self.smtc_state.has_session,
@@ -125,7 +256,14 @@ impl WidgetApp {
             } else {
                 self.tonearm.command_park();
             }
+            if self.cfg.plinth.is_sleeve() {
+                if !self.local_playing { self.flush_pending_cover_swap(); }
+                self.sleeve.set_playing(self.local_playing);
+                self.sync_sleeve_window_rgn(false);
+            }
         }
+        self.last_step = std::time::Instant::now();
+        self.next_frame = self.last_step;
         self.sync_shell_state();
     }
 
@@ -144,15 +282,69 @@ impl WidgetApp {
         }
     }
 
-    pub(crate) fn set_plinth(&mut self, plinth: PlinthKind) {
+    fn apply_plinth_internal(&mut self, plinth: PlinthKind) {
+        let was_sleeve = self.cfg.plinth.is_sleeve();
+        let now_sleeve = plinth.is_sleeve();
+        // Capture current visual square left edge BEFORE switching Turntable <-> Sleeve.
+        let prev_anchor_left = if was_sleeve != now_sleeve {
+            self.hwnd.and_then(|hwnd| {
+                let mut wr = RECT::default();
+                unsafe { GetWindowRect(hwnd, &mut wr).ok() }?;
+                let w = wr.right - wr.left;
+                let h = wr.bottom - wr.top;
+                if was_sleeve {
+                    Some(wr.left + sleeve_left_offset_px(w, h, self.sleeve.flipped))
+                } else {
+                    Some(wr.left + ((w as f32) * 0.077).round() as i32)
+                }
+            })
+        } else {
+            None
+        };
         self.cfg.plinth = plinth;
         if let Some(ref mut r) = self.renderer {
             r.set_plinth(plinth);
         }
-        if let Some(ref mut h) = self.hud {
-            h.sync_plinth(plinth.has_plinth());
+        if now_sleeve {
+            self.sleeve.snap(self.is_effectively_playing());
+            if let (Some(hwnd), Some(anchor)) = (self.hwnd, prev_anchor_left) {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let (want_w, want_h) = window_physical_dims(self.cfg.size_logical, dpi, true);
+                let mut wr = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                    let _ = self.window.as_ref().map(|win| win.request_inner_size(PhysicalSize::new(want_w, want_h)));
+                    if let Some(ref mut r) = self.renderer { r.resize(want_w, want_h); }
+                }
+                self.refresh_sleeve_flip(Some(anchor));
+            }
+        } else if was_sleeve {
+            self.flush_pending_cover_swap();
+            self.sync_sleeve_window_rgn(true);
+            if let Some(hwnd) = self.hwnd {
+                let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+                let (want_w, want_h) = window_physical_dims(self.cfg.size_logical, dpi, false);
+                let mut wr = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
+                    let target_x = prev_anchor_left.map(|a| a - ((want_w as f32) * 0.077).round() as i32).unwrap_or(wr.left);
+                    unsafe {
+                        let _ = SetWindowPos(hwnd, None, target_x, wr.top, want_w as i32, want_h as i32, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                    let _ = self.window.as_ref().map(|win| win.request_inner_size(PhysicalSize::new(want_w, want_h)));
+                    if let Some(ref mut r) = self.renderer { r.resize(want_w, want_h); }
+                }
+            }
         }
+        let mode = self.layout_mode();
+        if let Some(ref mut h) = self.hud {
+            h.sync_layout_mode(mode);
+        }
+        self.sync_sleeve_hit_and_renderer();
+        self.sync_sleeve_window_rgn(true);
         self.draw_now();
+    }
+
+    pub(crate) fn set_plinth(&mut self, plinth: PlinthKind) {
+        self.apply_plinth_internal(plinth);
         if !self.cli.bench_mode {
             self.cfg.save();
             studio_ipc::notify_studio_config_changed();
@@ -168,9 +360,7 @@ impl WidgetApp {
             if next.finish == FinishKind::Liquid { self.gravity.wake(1.0); }
         }
         if next.plinth != self.cfg.plinth {
-            self.cfg.plinth = next.plinth;
-            if let Some(ref mut r) = self.renderer { r.set_plinth(next.plinth); }
-            if let Some(ref mut h) = self.hud { h.sync_plinth(next.plinth.has_plinth()); }
+            self.apply_plinth_internal(next.plinth);
         }
         if next.speed_preset != self.cfg.speed_preset {
             self.cfg.speed_preset = next.speed_preset;
@@ -198,10 +388,11 @@ impl WidgetApp {
         self.cfg.size_logical = clamped;
         if let (Some(ref w), Some(hwnd)) = (&self.window, self.hwnd) {
             let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-            let phys = ((clamped as f32) * (dpi as f32 / 96.0)).round() as u32;
-            let _ = w.request_inner_size(PhysicalSize::new(phys, phys));
+            let (phys_w, phys_h) = window_physical_dims(clamped, dpi, self.cfg.plinth.is_sleeve());
+            let _ = w.request_inner_size(PhysicalSize::new(phys_w, phys_h));
             if let Some(ref mut r) = self.renderer {
-                r.resize(phys, phys);
+                r.resize(phys_w, phys_h);
+                self.sync_sleeve_window_rgn(true);
                 self.draw_now();
             }
         }
@@ -306,6 +497,7 @@ impl WidgetApp {
             CMD_PLINTH_SPACE_GRAY => self.set_plinth(PlinthKind::SpaceGray),
             CMD_PLINTH_WALNUT => self.set_plinth(PlinthKind::Walnut),
             CMD_PLINTH_ACRYLIC => self.set_plinth(PlinthKind::Acrylic),
+            CMD_PLINTH_SLEEVE => self.set_plinth(PlinthKind::Sleeve),
             CMD_SPEED_6 => self.set_speed(SpeedPreset::Ambient),
             CMD_SPEED_12 => self.set_speed(SpeedPreset::Gentle),
             CMD_SPEED_33 => self.set_speed(SpeedPreset::Realistic),
@@ -388,13 +580,14 @@ impl WidgetApp {
         }
         let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
         let crossfade_busy = self.renderer.as_ref().is_some_and(|r| r.is_crossfading());
+        let sleeve_busy = self.cfg.plinth.is_sleeve() && self.sleeve.is_animating();
         should_animate(
             self.currently_visible,
             self.is_effectively_playing(),
             self.motor.is_settled(),
-            self.tonearm.is_settled(),
+            self.cfg.plinth.is_sleeve() || self.tonearm.is_settled(),
             liquid_busy,
-            crossfade_busy,
+            crossfade_busy || sleeve_busy,
         )
     }
 }

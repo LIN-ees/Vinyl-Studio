@@ -22,8 +22,10 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::bench_runner::emit;
-use crate::config::reclamp_window_rect;
-use crate::win32_shell::{apply_click_through_style, install_subclass, load_embedded_window_icons};
+use crate::config::{reclamp_sleeve_window_rect, reclamp_window_rect, FinishKind};
+use crate::physics::desired_frame_interval;
+use crate::sleeve::SwapAction;
+use crate::win32_shell::{apply_click_through_style, install_subclass, load_embedded_window_icons, set_hit_test_state};
 use crate::WidgetApp;
 
 /// Extracts the Win32 `HWND`, applies embedded multi-size icons, configures borderless
@@ -131,9 +133,12 @@ impl WidgetApp {
                 self.resize_hud_resume = Some(Instant::now() + std::time::Duration::from_millis(250));
             }
         }
-        let new_phys = ((self.cfg.size_logical as f64) * scale_factor)
-            .round()
-            .clamp(1.0, 4096.0) as u32;
+        let dpi_u = (scale_factor * 96.0).round().clamp(96.0, 480.0) as u32;
+        if self.cfg.plinth.is_sleeve() && self.sleeve.is_animating() {
+            self.sleeve.snap_to_target();
+            self.flush_pending_cover_swap();
+        }
+        let (new_w, new_h) = crate::sleeve::window_physical_dims(self.cfg.size_logical, dpi_u, self.cfg.plinth.is_sleeve());
 
         if self.drag.is_tracking() {
             if let Some(hwnd) = self.hwnd {
@@ -142,7 +147,7 @@ impl WidgetApp {
                 let ok = unsafe { GetWindowRect(hwnd, &mut wr).is_ok() && GetCursorPos(&mut pt).is_ok() };
                 if ok {
                     let old_phys = (wr.right - wr.left).max(1) as u32;
-                    if let Some((nx, ny)) = self.drag.reanchor_for_resize(old_phys, new_phys, (pt.x, pt.y)) {
+                    if let Some((nx, ny)) = self.drag.reanchor_for_resize(old_phys, new_w, (pt.x, pt.y)) {
                         unsafe {
                             let _ = SetWindowPos(
                                 hwnd,
@@ -159,16 +164,17 @@ impl WidgetApp {
             }
         }
 
-        let _ = inner_size_writer.request_inner_size(PhysicalSize::new(new_phys, new_phys));
+        let _ = inner_size_writer.request_inner_size(PhysicalSize::new(new_w, new_h));
         if let Some(ref mut r) = self.renderer {
-            r.resize(new_phys, new_phys);
+            r.resize(new_w, new_h);
         }
+        self.sync_sleeve_window_rgn(true);
         // Tray DPI always follows Shell_TrayWnd (primary taskbar), never widget monitor DPI.
         if let Some(ref mut tray) = self.tray {
             tray.refresh_theme_and_dpi();
         }
         self.draw_now();
-        emit(&format!("SCALE_FACTOR_CHANGED scale={scale_factor:.3} phys={new_phys}"));
+        emit(&format!("SCALE_FACTOR_CHANGED scale={scale_factor:.3} phys={new_w}x{new_h}"));
     }
 
     pub(crate) fn handle_display_changed(&mut self) {
@@ -180,34 +186,28 @@ impl WidgetApp {
             if unsafe { GetWindowRect(hwnd, &mut wr) }.is_ok() {
                 let w = (wr.right - wr.left).max(1);
                 let h = (wr.bottom - wr.top).max(1);
-                if let Some((nx, ny)) = reclamp_window_rect(wr.left, wr.top, w, h) {
+                let reclamped = if self.cfg.plinth.is_sleeve() {
+                    reclamp_sleeve_window_rect(wr.left, wr.top, w, h, self.sleeve.flipped)
+                } else {
+                    reclamp_window_rect(wr.left, wr.top, w, h)
+                };
+                if let Some((nx, ny)) = reclamped {
                     unsafe {
-                        let _ = SetWindowPos(
-                            hwnd,
-                            None,
-                            nx,
-                            ny,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        let _ = SetWindowPos(hwnd, None, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                     }
-                    if !self.cli.bench_mode {
-                        self.cfg.x = Some(nx);
-                        self.cfg.y = Some(ny);
-                        self.cfg.save();
-                    }
+                    self.save_canonical_window_pos(nx, ny);
                     emit(&format!("DISPLAY_RECLAMPED x={nx} y={ny}"));
                 }
                 let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-                let want_phys = ((self.cfg.size_logical as f32) * (dpi as f32 / 96.0)).round() as u32;
-                if (w as u32).abs_diff(want_phys) > 1 {
+                let (want_w, want_h) = crate::sleeve::window_physical_dims(self.cfg.size_logical, dpi, self.cfg.plinth.is_sleeve());
+                if (w as u32).abs_diff(want_w) > 1 || (h as u32).abs_diff(want_h) > 1 {
                     if let Some(ref win) = self.window {
-                        let _ = win.request_inner_size(PhysicalSize::new(want_phys, want_phys));
+                        let _ = win.request_inner_size(PhysicalSize::new(want_w, want_h));
                     }
                     if let Some(ref mut r) = self.renderer {
-                        r.resize(want_phys, want_phys);
+                        r.resize(want_w, want_h);
                     }
+                    self.sync_sleeve_window_rgn(true);
                 }
             }
         }
@@ -220,6 +220,11 @@ impl WidgetApp {
     pub(crate) fn handle_power_state(&mut self, suspended: bool) {
         self.system_suspended = suspended;
         if suspended {
+            if self.cfg.plinth.is_sleeve() && self.sleeve.is_animating() {
+                self.sleeve.snap_to_target();
+                self.flush_pending_cover_swap();
+                self.sync_sleeve_window_rgn(true);
+            }
             emit("POWER_SUSPENDED=true");
             self.sync_visibility();
         } else {
@@ -241,5 +246,60 @@ impl WidgetApp {
         if let Some(ref mut g) = self.fs_guard {
             g.re_register_appbar();
         }
+    }
+
+    pub(crate) fn tick_animation(&mut self, now: Instant) {
+        if !self.is_animating() || now < self.next_frame {
+            return;
+        }
+        let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.001, 0.05);
+        self.last_step = now;
+        self.accum_time += dt;
+        self.motor.step(dt);
+        self.tonearm.step(dt);
+        if self.cfg.finish == FinishKind::Liquid {
+            self.gravity.step(dt, self.motor.visual_omega);
+        }
+        let mut sleeve_busy = false;
+        if self.cfg.plinth.is_sleeve() {
+            let swap_act = self.sleeve.step(dt);
+            if matches!(swap_act, SwapAction::StartSleeveCrossfade | SwapAction::Both) {
+                if let Some((ref cov_opt, _pal, is_def)) = self.pending_swap {
+                    if let Some(ref mut r) = self.renderer {
+                        match (is_def, cov_opt) {
+                            (true, _) => r.start_sleeve_only_crossfade(0, &[], true),
+                            (false, Some((sz, rgba))) => r.start_sleeve_only_crossfade(*sz, rgba, false),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if matches!(swap_act, SwapAction::CommitDiscCover | SwapAction::Both) {
+                self.flush_pending_cover_swap();
+            }
+            self.sync_sleeve_hit_and_renderer();
+            if !self.sleeve.is_animating() { self.sync_sleeve_window_rgn(false); }
+            sleeve_busy = self.sleeve.is_animating();
+        }
+        let crossfading = if let Some(ref mut r) = self.renderer {
+            r.step_crossfade(dt);
+            r.is_crossfading()
+        } else { false };
+        set_hit_test_state(
+            self.tonearm.display_angle(self.motor.theta),
+            self.cfg.click_through_locked,
+            self.cfg.plinth.has_plinth(),
+        );
+        self.draw_now();
+        let step = if crossfading || sleeve_busy {
+            std::time::Duration::from_nanos(16_666_667)
+        } else {
+            desired_frame_interval(
+                self.cfg.speed_preset, self.cfg.finish, self.motor.is_steady_speed(),
+                self.tonearm.is_tracking(), self.gravity.should_step_fluid(), self.cfg.adaptive_30fps,
+            )
+        };
+        self.next_frame += step;
+        if self.next_frame < now { self.next_frame = now + step; }
     }
 }

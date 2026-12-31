@@ -160,6 +160,28 @@ pub(crate) fn make_bake_bg(
     })
 }
 
+pub(crate) fn make_sleeve_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    ubuf: &wgpu::Buffer,
+    samp: &wgpu::Sampler,
+    cover: &wgpu::TextureView,
+    prev_cover: &wgpu::TextureView,
+    baked_albedo: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("sleeve-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(samp) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(cover) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(prev_cover) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(baked_albedo) },
+        ],
+    })
+}
+
 pub(crate) fn make_blit_mip_bgs(
     device: &wgpu::Device,
     blit_bgl: &wgpu::BindGroupLayout,

@@ -59,6 +59,7 @@ pub enum PlinthKind {
     Walnut,
     Acrylic,
     SpaceGray,
+    Sleeve,
 }
 
 impl Default for PlinthKind {
@@ -75,7 +76,12 @@ impl PlinthKind {
             Self::Walnut => 2,
             Self::Acrylic => 3,
             Self::SpaceGray => 4,
+            Self::Sleeve => 5,
         }
+    }
+
+    pub fn is_sleeve(self) -> bool {
+        matches!(self, Self::Sleeve)
     }
 
     pub fn has_plinth(self) -> bool {
@@ -83,12 +89,21 @@ impl PlinthKind {
     }
 
     pub fn scene_scale(self) -> f32 {
-        if self.has_plinth() {
-            PLINTH_SCENE_SCALE
-        } else {
-            1.0
+        match self {
+            Self::None => 1.0,
+            Self::Sleeve => crate::sleeve::SLEEVE_DISC_SCALE,
+            _ => PLINTH_SCENE_SCALE,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleeveDirection {
+    #[default]
+    Auto,
+    Right,
+    Left,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,6 +153,8 @@ pub struct WidgetConfig {
     pub auto_hide_fullscreen: bool,
     #[serde(default)]
     pub toggle_hotkey: Option<String>,
+    #[serde(default)]
+    pub sleeve_direction: SleeveDirection,
     pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
     #[serde(flatten)]
@@ -160,6 +177,7 @@ impl Default for WidgetConfig {
             hud_dynamic_accent: true,
             auto_hide_fullscreen: true,
             toggle_hotkey: None,
+            sleeve_direction: SleeveDirection::Auto,
             pinned_source: None,
             ignored_sources: Vec::new(),
             extra: serde_json::Map::new(),
@@ -346,11 +364,44 @@ pub fn reclamp_window_rect(x: i32, y: i32, w: i32, h: i32) -> Option<(i32, i32)>
     resolve_reclamped_pos_in_areas(x, y, w, h, &tuples, primary)
 }
 
+/// Re-clamps a `Glass Sleeve` wide window (`500×260 DIP`) based on its `220×220 DIP`
+/// `sleeve_rect` rather than the full transparent HWND (eliminates the `260 DIP` right-edge wall!).
+pub fn reclamp_sleeve_window_rect(
+    x: i32,
+    y: i32,
+    phys_w: i32,
+    phys_h: i32,
+    flipped: bool,
+) -> Option<(i32, i32)> {
+    let (tuples, primary) = active_areas_tuple();
+    let sl_off = crate::sleeve::sleeve_left_offset_px(phys_w, phys_h, flipped);
+    let st_off = crate::sleeve::sleeve_top_offset_px(phys_h);
+    let ss = ((crate::sleeve::SLEEVE_SIZE_DIP / crate::sleeve::REF_H_DIP) * (phys_h as f32)).round() as i32;
+    let sx = x + sl_off;
+    let sy = y + st_off;
+    let (nsx, nsy) = resolve_reclamped_pos_in_areas(sx, sy, ss, ss, &tuples, primary)?;
+    Some((nsx - sl_off, nsy - st_off))
+}
+
 /// Resolve widget top-left physical position:
-/// - Keep saved `(x, y)` only if window center sits inside an active monitor work area.
-/// - Otherwise dock cleanly at primary monitor bottom-right with a 32px margin.
+/// - Keep saved `(x, y)` only if visual anchor center sits inside an active monitor work area.
+/// - For `Glass Sleeve`, tests the `220×220 DIP` `sleeve_rect` center so right-edge setups persist cleanly.
 pub fn resolve_window_pos(cfg: &WidgetConfig, phys_w: i32, phys_h: i32) -> (i32, i32) {
     let (tuples, primary) = active_areas_tuple();
+    if cfg.plinth.is_sleeve() {
+        let sl_off = crate::sleeve::sleeve_left_offset_px(phys_w, phys_h, false);
+        let st_off = crate::sleeve::sleeve_top_offset_px(phys_h);
+        let ss = ((crate::sleeve::SLEEVE_SIZE_DIP / crate::sleeve::REF_H_DIP) * (phys_h as f32)).round() as i32;
+        if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
+            if is_rect_center_in_areas(x + sl_off, y + st_off, ss, ss, &tuples) {
+                return (x, y);
+            }
+        }
+        let margin = 32;
+        let sx = (primary.2 - ss - margin).max(primary.0);
+        let sy = (primary.3 - ss - margin).max(primary.1);
+        return (sx - sl_off, sy - st_off);
+    }
     if let (Some(x), Some(y)) = (cfg.x, cfg.y) {
         if is_rect_center_in_areas(x, y, phys_w, phys_h, &tuples) {
             return (x, y);

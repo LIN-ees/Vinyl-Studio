@@ -354,4 +354,31 @@ mod tests {
         assert_eq!(parsed2["plinth"], "walnut");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
+
+    #[test]
+    fn sync_preserves_widget_only_sleeve_when_plinth_unchanged() {
+        let p = temp_cfg_path("sleeve_preserve");
+        let seed = r#"{ "finish": "holo", "plinth": "sleeve", "speed_preset": "ambient" }"#;
+        std::fs::write(&p, seed).unwrap();
+
+        let same_plinth = SyncFields {
+            finish: "classic".to_string(),
+            plinth: "naked".to_string(),
+            speed_preset: "ambient".to_string(),
+        };
+        merge_sync_fields_guarded(&p, &same_plinth, false).unwrap();
+        let parsed: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(parsed["finish"], "classic");
+        assert_eq!(parsed["plinth"], "sleeve");
+
+        let switched = SyncFields {
+            finish: "classic".to_string(),
+            plinth: "aluminum".to_string(),
+            speed_preset: "ambient".to_string(),
+        };
+        merge_sync_fields_guarded(&p, &switched, true).unwrap();
+        let parsed2: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(parsed2["plinth"], "aluminum");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
 }

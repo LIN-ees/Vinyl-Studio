@@ -21,6 +21,53 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (u.plinth_id == 0) {
     return vec4<f32>(0.0);
   }
+  if (u.plinth_id == 5) {
+    // Unified 10:30 Squircle drop shadow for Glass Sleeve + smooth lifted-disc desktop shadow.
+    // Fades disc shadow smoothly near dx = 0 and combines with max() to prevent double-darkening
+    // at sleeve bottom-right corner. Peak lift bottom reach: 130 + 105.05 + 3.5 + 18.0 = 256.55 < 260 DIP!
+    let inv_aspect = max(u.rim_highlight.w, 1e-4);
+    let pw = vec2<f32>(in.ndc.x * (1.0 / inv_aspect), in.ndc.y);
+    let sleeve_cx = u.arm_angle;
+    let disc_cx = u.swirl_accent.w;
+    let dx_dip = abs(disc_cx - sleeve_cx) * 130.0;
+
+    // 1. Squircle sleeve shadow (n = 3.6, r = 22 DIP)
+    let sh_off_s = vec2<f32>(3.0 / 130.0, -4.5 / 130.0);
+    let qs = abs(pw - sh_off_s - vec2<f32>(sleeve_cx, 0.0)) - vec2<f32>((110.0 - 22.0) / 130.0);
+    let qsp = max(qs, vec2<f32>(0.0));
+    let d_sq = pow(pow(qsp.x, 3.6) + pow(qsp.y, 3.6), 1.0 / 3.6) + min(max(qs.x, qs.y), 0.0) - (22.0 / 130.0);
+    let d_s = d_sq + (1.2 / 130.0);
+    var sa_s = 0.0;
+    let max_rs = 14.0 / 130.0;
+    if (d_s < max_rs) {
+      let wt = clamp((max_rs - d_s) / (4.5 / 130.0), 0.0, 1.0);
+      let win = wt * wt * (3.0 - 2.0 * wt);
+      let xs = clamp(d_s / (4.6 / 130.0), -5.0, 5.0);
+      let cdf_s = 0.5 * (1.0 - tanh(0.79788456 * xs * (1.0 + 0.044715 * xs * xs)));
+      sa_s = clamp(0.24 * cdf_s * win, 0.0, 1.0);
+    }
+
+    // 2. External lifted-disc desktop shadow (faded out near dx = 0 so steady float never doubles!)
+    let ext_fade = smoothstep(4.0, 36.0, dx_dip);
+    var sa_d = 0.0;
+    if (ext_fade > 0.001) {
+      let sh_off_d = vec2<f32>(3.5 / 130.0, -3.5 / 130.0);
+      let r_disc_w = DISC_R * u.plinth_scale;
+      let d_d = length(pw - sh_off_d - vec2<f32>(disc_cx, 0.0)) - r_disc_w;
+      let max_rd = 18.0 / 130.0;
+      if (d_d < max_rd) {
+        let wt = clamp((max_rd - d_d) / (5.5 / 130.0), 0.0, 1.0);
+        let win = wt * wt * (3.0 - 2.0 * wt);
+        let xd = clamp(d_d / (6.0 / 130.0), -5.0, 5.0);
+        let cdf_d = 0.5 * (1.0 - tanh(0.79788456 * xd * (1.0 + 0.044715 * xd * xd)));
+        sa_d = clamp(0.14 * cdf_d * win * ext_fade, 0.0, 1.0);
+      }
+    }
+
+    let sa = max(sa_s, sa_d);
+    let sc = vec3<f32>(0.055, 0.047, 0.039); // warm charcoal rgb(14,12,10), safe on #12141A
+    return vec4<f32>(sc * sa, sa);
+  }
   let p = in.ndc;
   let half_ext = vec2<f32>(0.755, 0.755); // outer edge at 0.755 + 0.090 = 0.845
   let corner_r = 0.090;
@@ -39,7 +86,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (d_sh < sh_max_r) {
     let wt = clamp((sh_max_r - d_sh) / sh_win_span, 0.0, 1.0);
     let win = wt * wt * (3.0 - 2.0 * wt);
-    let x = d_sh / sh_sigma;
+    let x = clamp(d_sh / sh_sigma, -5.0, 5.0);
     let cdf = 0.5 * (1.0 - tanh(0.79788456 * x * (1.0 + 0.044715 * x * x)));
     let peak = select(
       select(select(0.26, 0.24, u.plinth_id == 4), 0.34, u.plinth_id == 2),

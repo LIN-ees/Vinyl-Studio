@@ -30,10 +30,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-pub use crate::hud_layout::{
-    build_hud_data, compute_hud_placement, is_cursor_in_hover_zone, HudPlacement,
+pub use crate::hud_layout::{build_hud_data, HudPlacement, VisualLayoutMode};
+use crate::hud_layout::{
+    compute_hud_placement_for_mode, hit_test_hud_zone, is_cursor_in_hover_zone_for_mode,
+    HudHitZone, HudSeekState,
 };
-use crate::hud_layout::{hit_test_hud_zone, HudHitZone, HudSeekState};
 use crate::hud_render::{HudRenderData, HudRenderer};
 
 const HUD_CLASS_NAME: windows::core::PCWSTR = w!("VinylStudioHudPill");
@@ -48,7 +49,7 @@ pub(crate) struct HudRuntime {
     pub(crate) hud_hwnd: HWND,
     renderer: HudRenderer,
     pub(crate) dpi: u32,
-    has_plinth: bool,
+    layout_mode: VisualLayoutMode,
     placement: HudPlacement,
     alpha: u8,
     fade_from: u8,
@@ -149,11 +150,13 @@ impl HudRuntime {
         } else {
             RECT { left: 0, top: 0, right: 1920, bottom: 1080 }
         };
-        self.placement = compute_hud_placement(wr, work, self.dpi, self.has_plinth);
+        self.placement = compute_hud_placement_for_mode(wr, work, self.dpi, self.layout_mode);
     }
 
     pub(crate) fn paint_and_upload(&mut self, data: &HudRenderData) -> bool {
-        let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, data) else {
+        let mut d = data.clone();
+        d.is_sleeve = matches!(self.layout_mode, VisualLayoutMode::Sleeve { .. });
+        let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, &d) else {
             return false;
         };
         if !self.ensure_dib(w, h) {
@@ -276,7 +279,7 @@ impl HudRuntime {
             self.set_target_alpha(255);
             self.seek.set_expand_target(1.0, now);
         } else {
-            let inside = is_cursor_in_hover_zone((pt.x, pt.y), wr, &self.placement, self.dpi, self.has_plinth);
+            let inside = is_cursor_in_hover_zone_for_mode((pt.x, pt.y), wr, &self.placement, self.dpi, self.layout_mode);
             if inside {
                 self.leave_since = None;
                 self.set_target_alpha(255);
@@ -496,7 +499,7 @@ pub struct HudController {
     always_on_top: bool,
     light_theme: bool,
     enabled: bool,
-    has_plinth: bool,
+    layout_mode: VisualLayoutMode,
     runtime: Option<Rc<RefCell<HudRuntime>>>,
 }
 
@@ -506,14 +509,14 @@ impl HudController {
         always_on_top: bool,
         light_theme: bool,
         enabled: bool,
-        has_plinth: bool,
+        layout_mode: VisualLayoutMode,
     ) -> Self {
         Self {
             owner_hwnd,
             always_on_top,
             light_theme,
             enabled,
-            has_plinth,
+            layout_mode,
             runtime: None,
         }
     }
@@ -573,7 +576,7 @@ impl HudController {
             hud_hwnd,
             renderer,
             dpi,
-            has_plinth: self.has_plinth,
+            layout_mode: self.layout_mode,
             placement: HudPlacement {
                 win_x: 0, win_y: 0, win_w: 1, win_h: 1,
                 pill_left: 0, pill_top: 0, pill_right: 1, pill_bottom: 1,
@@ -726,14 +729,14 @@ impl HudController {
         }
     }
 
-    pub fn sync_plinth(&mut self, has_plinth: bool) {
-        if self.has_plinth == has_plinth {
+    pub fn sync_layout_mode(&mut self, mode: VisualLayoutMode) {
+        if self.layout_mode == mode {
             return;
         }
-        self.has_plinth = has_plinth;
+        self.layout_mode = mode;
         if let Some(ref rc) = self.runtime {
             let mut rt = rc.borrow_mut();
-            rt.has_plinth = has_plinth;
+            rt.layout_mode = mode;
             if rt.alpha > 0 || rt.target_alpha > 0 {
                 let prev = rt.placement;
                 rt.refresh_placement();

@@ -42,8 +42,8 @@
 
 ## 核心亮点
 
-- **轻量纯原生（`6.68 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，闲时 **`0.0%` CPU / GPU**。
-- **真实质感与底座**：4 套程序化黑胶材质（`Classic` / 惯性晃动 `Liquid` / `Holo` / `Pearl`）搭配裸盘或 `Aluminum` / `Space Gray` / `Walnut` / 烟熏 `Acrylic` 底座。
+- **轻量纯原生（`6.78 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，闲时 **`0.0%` CPU / GPU**。
+- **真实质感、底座与 Glass Sleeve**：4 套程序化黑胶材质（`Classic` / 惯性晃动 `Liquid` / `Holo` / `Pearl`），搭配裸盘、`Aluminum` / `Space Gray` / `Walnut` / 烟熏 `Acrylic` 底座，或 **Glass Sleeve（液态玻璃封套）**——`B. Liquid Glass` 一体成型 `7.5 DIP` 折射厚边、黑胶穿边雾化折射 + 抽出/抬起/浮置封皮之上旋转（真镂空圆孔）、稳态 `~238 DIP` 跑道真跨进程穿透。
 - **克制的悬停交互**：首次悬停才懒加载的悬浮胶囊，支持封面取色强调条、`350 ms` 线性光切歌溶图 + OKLab 高光插值、可展开拖拽进度条（含实时时间码）以及点击歌名唤起当前播放器。
 - **可靠的 Windows 体验**：原生 SMTC 零轮询同步、浏览器音频屏蔽、托盘左键一键显隐、可选全局热键、事件驱动全屏自动休眠、锁定穿透 + 深浅任务栏自适应托盘解锁、Explorer 重启托盘复活、拔屏自动回迁与可选便携模式。
 - **坚持做减法**：无桌面滚动歌词、无花哨频谱柱、无遥测与账号；内置 **Appearance Studio** 默认静音启动、关闭即彻底退出。
@@ -62,12 +62,12 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 ### 绿色便携 Zip
 
-1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.4.0-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.5.0-win64-portable.zip`。
 2. 解压至任意目录双击 `vinyl-widget.exe` 即可运行。*（可选：在同级新建空文件 `portable.flag`，配置将保存在 `.\data\`。）*
 
 > **Windows SmartScreen 提示：** 发行包由 GitHub Actions 从公开源码自动编译，未购买商业 EV 代码签名证书。首次启动若出现拦截提示，可先核对 `SHA256SUMS.txt`，再点击 **更多信息 → 仍要运行**：
 > ```powershell
-> Get-FileHash .\VinylStudio-v0.4.0-win64-portable.zip -Algorithm SHA256
+> Get-FileHash .\VinylStudio-v0.5.0-win64-portable.zip -Algorithm SHA256
 > ```
 
 **系统要求：** Windows 10/11（x64），支持 DirectX 12 与 DirectComposition。仅在打开 **Appearance Studio...** 时需要 Microsoft Edge WebView2 Runtime。
@@ -109,6 +109,10 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 >   ```json
 >   "toggle_hotkey": "Ctrl+Alt+Shift+V"
 >   ```
+> - **Glass Sleeve（液态玻璃封套）与方向配置**（右键 `Plinth → Glass Sleeve`）：`B. Liquid Glass` 超椭圆 Squircle 封套（`r = 22 DIP, n = 3.6`）配 `7.5 DIP` 折射厚边（黑胶穿过倒角时 `0.52` 权重真实采样雾化折射，仅四角拐点施加 `±0.35 px` 微色散）。点击播放执行 `820 ms` 抽出 → 抬起 → 浮置封皮之上旋转（带柔化内倒角真镂空圆孔），暂停 `580 ms` 收回，播放切歌带 `500 ms` 防抖与 `960 ms` 换盘仪式；稳态下旁边 `~238 DIP` 透明跑道通过 `SetWindowRgn` 真跨进程点穿。**低清封面与 HUD 诚实说明**：`v0.5.0` 坚持 100% 离线零网络——针对网易云等 `135×135` 低清 SMTC 缩略图，仅在 GPU 侧运行纯 WGSL AMD FidelityFX CAS + 轻度平坦区去块与微弱零均值胶片微粒（`upscale_ratio > 1.5`，高清封面严格 `0.0` 噪点）；可选默认关闭的 WinHTTP 高清封面抓取 + dHash 防错配将在 `v0.5.1` 推出。悬停胶囊采用 `94%` 高不透明 Squircle（`r = 22 DIP, n = 3.6`）+ `10:30`/`4:30` 双侧棱镜高光以确保在代码和网页上清晰可读，真正的系统级 `HostBackdropBrush` 背景模糊将在 `v0.6.0` 推出。滑出方向默认 `"auto"`（贴屏边缘自动朝余量更大一侧翻转），如需固定可在 `widget.json` 配置：
+>   ```json
+>   "sleeve_direction": "auto" // "auto" | "right" | "left"
+>   ```
 
 ---
 
@@ -116,18 +120,18 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 实测于 Windows 11 真实桌面（`2560×1440 @ 240 Hz`、`120 DPI / 1.25×`、`Intel(R) UHD Graphics` DX12）。完整报告：[`bench/V031_REPORT.md`](bench/V031_REPORT.md) 与 [`bench/bench1b-desktop/BENCH1B_REPORT.md`](bench/bench1b-desktop/BENCH1B_REPORT.md)。
 
-### `v0.4.0` 常驻挂件（`325×325` 物理像素 · `Holo`）
+### `v0.5.0` 常驻挂件（`625×325` 液态玻璃封套 / `325×325` 方形 · `Pearl` / `Holo`）
 
-| 指标 | 闲置态（未悬停） | HUD 显示 → 隐藏 8s 后 |
+| 指标 | Glass Sleeve 暂停闲置态 | 唱盘闲置态（`v0.4.0`） |
 | :--- | :---: | :---: |
-| 主程序体积（`vinyl-widget.exe`） | **`6.68 MiB`**（`7,003,648 B`） | — |
+| 主程序体积（`vinyl-widget.exe`） | **`6.78 MiB`**（`7,107,584 B`，`+101.5 KiB`） | `6.68 MiB`（`7,003,648 B`） |
 | 进程数 / WebView2 DLL | **`1`** / **`0`** | **`1`** / **`0`** |
-| 独占物理内存（Private WS） | **`97.31 MB`** | `97.55 → 101.02 MB`（`+3.47 MB`） |
-| 核显共享显存（Shared VRAM） | **`82.22 MB`** | `82.09 → 82.09 MB`（**`+0.00 MB`**） |
+| 独占物理内存（Private WS） | **`105.19 MB`**（较唱盘 `+7.88 MB`） | `97.31 MB` |
+| 核显共享显存（Shared VRAM） | **`87.07 MB`**（较唱盘 `+4.85 MB`） | `82.22 MB` |
 | 单核 CPU % / GPU 3D % | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
 
 > **为什么空载也有 ~97 MB 内存 / ~82 MB 共享显存？**
-> 自有纹理、Mipmap 与懒分配流体 FBO 合计 **`< 4 MB`**；首次切歌时会按需懒分配 `1.31 MiB`（`512×512` 3-mip）跨帧溶图纹理（启动/未切歌 `+0.00 MB`，DX12 堆子分配实测净增 `~0.2 MB`）。其余为 Windows DX12 运行时、Intel 用户态驱动与 DirectComposition 交换链的固有底座。
+> 自有纹理、Mipmap 与懒分配流体 FBO 合计 **`< 4 MB`**；`Glass Sleeve` 着色器与封套管线仅在开启时懒编译（`625×325` 宽跑道交换链与封套管线实测较唱盘态增耗 `+7.88 MB` Private WS / `+4.85 MB` Shared VRAM）；首次切歌时会按需懒分配 `1.31 MiB`（`512×512` 3-mip）跨帧溶图纹理（启动/未切歌 `+0.00 MB`，DX12 堆子分配实测净增 `~0.2 MB`）。其余为 Windows DX12 运行时、Intel 用户态驱动与 DirectComposition 交换链的固有底座。
 
 ### 同机架构决胜局（`Bench 1b` · `512×512`）
 

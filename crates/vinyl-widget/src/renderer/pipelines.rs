@@ -6,7 +6,9 @@ use std::time::Instant;
 use winit::window::Window;
 
 use crate::config::FinishKind;
-use crate::shaders::{bake_wgsl, blit_mip_wgsl, disc_wgsl, plinth_wgsl, shadow_wgsl, tonearm_wgsl};
+use crate::shaders::{
+    bake_wgsl, blit_mip_wgsl, disc_wgsl, plinth_wgsl, shadow_wgsl, sleeve_wgsl, tonearm_wgsl,
+};
 
 pub(crate) struct WindowedSurfaceInit {
     pub surface: wgpu::Surface<'static>,
@@ -292,6 +294,29 @@ pub(crate) fn create_tonearm_pipeline(
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
     create_pos2_overlay_pipeline(device, layout, format, "tonearm-pl", tonearm_wgsl(), true)
+}
+
+pub(crate) fn create_sleeve_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sleeve-bgl"),
+        entries: &[
+            ubuf_entry(0, wgpu::ShaderStages::FRAGMENT),
+            samp_entry(1),
+            tex_entry(2),
+            tex_entry(3),
+            tex_entry(4),
+        ],
+    });
+    let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("sleeve-pl-layout"),
+        bind_group_layouts: &[&bgl],
+        push_constant_ranges: &[],
+    });
+    let pl = create_pos2_overlay_pipeline(device, &pl_layout, format, "sleeve-pl", sleeve_wgsl(), false);
+    (bgl, pl)
 }
 
 pub(crate) fn create_disc_bgl(

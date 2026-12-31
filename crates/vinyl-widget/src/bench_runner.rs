@@ -14,9 +14,15 @@ use crate::WidgetApp;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 
 const DEFAULT_PRISM_PNG: &[u8] = include_bytes!("../assets/default_cover_prism.png");
+const DEFAULT_SLEEVE_PNG: &[u8] = include_bytes!("../assets/default_sleeve_prism.png");
 
 pub fn decode_default_cover_rgba() -> (u32, Vec<u8>) {
     let img = image::load_from_memory(DEFAULT_PRISM_PNG).expect("embedded PRISM PNG");
+    crop_cover_square_rgba(&img, 512)
+}
+
+pub fn decode_default_sleeve_rgba() -> (u32, Vec<u8>) {
+    let img = image::load_from_memory(DEFAULT_SLEEVE_PNG).expect("embedded PRISM sleeve PNG");
     crop_cover_square_rgba(&img, 512)
 }
 
@@ -66,6 +72,10 @@ pub struct CliOpts {
     pub hud_accent_demo: bool,
     pub logical_size_override: Option<u32>,
     pub hud_preview_sec: u64,
+    pub sleeve_paused: bool,
+    pub sleeve_flipped: bool,
+    pub sleeve_phase: Option<String>,
+    pub preview_cover: Option<PathBuf>,
 }
 
 pub fn parse_cli() -> CliOpts {
@@ -91,6 +101,10 @@ pub fn parse_cli() -> CliOpts {
         hud_accent_demo: false,
         logical_size_override: None,
         hud_preview_sec: 4,
+        sleeve_paused: false,
+        sleeve_flipped: false,
+        sleeve_phase: None,
+        preview_cover: None,
     };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
@@ -129,6 +143,10 @@ pub fn parse_cli() -> CliOpts {
             "--accent-demo" => opts.hud_accent_demo = true,
             "--logical-size" => opts.logical_size_override = it.next().and_then(|v| v.parse().ok()),
             "--preview-sec" => opts.hud_preview_sec = it.next().and_then(|v| v.parse().ok()).unwrap_or(4),
+            "--sleeve-paused" => opts.sleeve_paused = true,
+            "--sleeve-flipped" => opts.sleeve_flipped = true,
+            "--sleeve-phase" => opts.sleeve_phase = it.next(),
+            "--preview-cover" => opts.preview_cover = it.next().map(PathBuf::from),
             "--plinth" => {
                 opts.bench_plinth = match it.next().as_deref() {
                     Some("none") => Some(PlinthKind::None),
@@ -136,6 +154,7 @@ pub fn parse_cli() -> CliOpts {
                     Some("walnut") => Some(PlinthKind::Walnut),
                     Some("acrylic") => Some(PlinthKind::Acrylic),
                     Some("space_gray") | Some("spacegray") => Some(PlinthKind::SpaceGray),
+                    Some("sleeve") => Some(PlinthKind::Sleeve),
                     _ => None,
                 };
             }
@@ -316,22 +335,34 @@ impl BenchRunner {
     }
 }
 
-pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>)) {
+pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>), default_sleeve: &(u32, Vec<u8>)) {
     let pal = VinylRenderer::default_palette_for_cover(&default_cover.1, default_cover.0);
     let mut r = VinylRenderer::new_headless(FinishKind::Classic, default_cover.0, &default_cover.1, pal);
+    r.set_default_sleeve_art(default_sleeve.0, &default_sleeve.1);
     let arm_ang = angle_for_progress(0.34);
     let cases = [
-        ("classic_naked", FinishKind::Classic, PlinthKind::None, 0.42f32),
-        ("liquid_naked", FinishKind::Liquid, PlinthKind::None, 0.18),
-        ("holo_naked", FinishKind::Holo, PlinthKind::None, 0.0),
-        ("pearl_naked", FinishKind::Pearl, PlinthKind::None, 0.25),
-        ("pearl_aluminum", FinishKind::Pearl, PlinthKind::Aluminum, 0.20),
-        ("liquid_walnut", FinishKind::Liquid, PlinthKind::Walnut, 0.12),
-        ("holo_acrylic", FinishKind::Holo, PlinthKind::Acrylic, 0.0),
-        ("holo_space_gray", FinishKind::Holo, PlinthKind::SpaceGray, 0.28),
+        ("classic_naked", FinishKind::Classic, PlinthKind::None, 0.42f32, None),
+        ("liquid_naked", FinishKind::Liquid, PlinthKind::None, 0.18, None),
+        ("holo_naked", FinishKind::Holo, PlinthKind::None, 0.0, None),
+        ("pearl_naked", FinishKind::Pearl, PlinthKind::None, 0.25, None),
+        ("pearl_aluminum", FinishKind::Pearl, PlinthKind::Aluminum, 0.20, None),
+        ("liquid_walnut", FinishKind::Liquid, PlinthKind::Walnut, 0.12, None),
+        ("holo_acrylic", FinishKind::Holo, PlinthKind::Acrylic, 0.0, None),
+        ("holo_space_gray", FinishKind::Holo, PlinthKind::SpaceGray, 0.28, None),
+        ("sleeve_paused", FinishKind::Pearl, PlinthKind::Sleeve, 0.0, Some(("paused", false))),
+        ("sleeve_extract_refract", FinishKind::Pearl, PlinthKind::Sleeve, 0.22, Some(("refract", false))),
+        ("sleeve_apex_lift", FinishKind::Pearl, PlinthKind::Sleeve, 0.28, Some(("apex", false))),
+        ("sleeve_floating", FinishKind::Pearl, PlinthKind::Sleeve, 0.35, Some(("floating", false))),
+        ("sleeve_flipped", FinishKind::Pearl, PlinthKind::Sleeve, 0.35, Some(("apex", true))),
     ];
     let mut all_ok = true;
-    for (name, fin, pl, th) in cases {
+    for (name, fin, pl, th, sl_cfg) in cases {
+        if let Some((pose, flipped)) = sl_cfg {
+            let mut st = crate::sleeve::SleeveState::default();
+            st.flipped = flipped;
+            st.set_cli_pose(pose);
+            r.set_sleeve_state(st.render_state(false));
+        }
         let path = dir.join(format!("cut22b_audit_{name}.png"));
         let (c_ok, e_ok, m_ok, bmax) = r.render_audit_png(fin, pl, th, arm_ang, 0.0, &path);
         emit(&format!(
@@ -444,19 +475,70 @@ impl WidgetApp {
     /// Initializes CLI preview (`--hud-preview`) or benchmark (`--bench-mode`) state after HUD
     /// and renderer are attached.
     pub(crate) fn init_cli_modes(&mut self) {
+        if let Some(ref cov_path) = self.cli.preview_cover.clone() {
+            let loaded = std::fs::read(cov_path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| image::load_from_memory(&bytes).map_err(|e| e.to_string()));
+            match loaded {
+                Ok(img) => {
+                    let (sz, rgba) = crop_cover_square_rgba(&img, 512);
+                    let pal = VinylRenderer::default_palette_for_cover(&rgba, sz);
+                    self.smtc_palette = Some(pal);
+                    if let Some(ref mut r) = self.renderer {
+                        r.set_cover_and_palette(sz, &rgba, pal);
+                        r.step_crossfade(1.0);
+                    }
+                    emit(&format!("PREVIEW_COVER_LOADED path={} size={sz}", cov_path.display()));
+                }
+                Err(e) => emit(&format!("PREVIEW_COVER_ERR path={} err={e}", cov_path.display())),
+            }
+        }
+        if self.cfg.plinth.is_sleeve() {
+            self.sleeve.flipped = self.cli.sleeve_flipped;
+            if let Some(ref mode) = self.cli.hud_preview {
+                self.sleeve_light_override = Some(mode.eq_ignore_ascii_case("light"));
+            }
+            if let Some(ref ph) = self.cli.sleeve_phase.clone() {
+                self.sleeve.set_cli_pose(ph);
+            } else {
+                let playing = if self.cli.sleeve_paused {
+                    false
+                } else if self.cli.hud_preview.is_some() || self.cli.bench_mode {
+                    true
+                } else {
+                    self.is_effectively_playing()
+                };
+                self.sleeve.snap(playing);
+            }
+            self.sync_sleeve_hit_and_renderer();
+            let mode = self.layout_mode();
+            if let Some(ref mut h) = self.hud {
+                h.sync_layout_mode(mode);
+            }
+            self.sync_sleeve_window_rgn(true);
+        }
         if let Some(ref mode) = self.cli.hud_preview.clone() {
             let light = mode.eq_ignore_ascii_case("light");
-            let data = sample_preview_hud_data_custom(
+            let mut data = sample_preview_hud_data_custom(
                 light,
                 self.cli.hud_no_progress,
                 self.cli.hud_long_artist,
                 self.cli.hud_seek_preview,
                 self.cli.hud_accent_demo,
             );
-            // Match playing HUD state in CLI preview shots (tonearm dropped + plinth LED lit).
-            self.local_playing = true;
-            self.motor.theta = 0.42;
-            self.tonearm.snap_tracking(data.progress.unwrap_or(0.28));
+            // Match playing HUD state in CLI preview shots (tonearm dropped + plinth LED lit),
+            // unless `--sleeve-paused` explicitly requests a tucked sleeve preview.
+            let playing_shot = if self.cfg.plinth.is_sleeve() {
+                self.cli.sleeve_phase.as_deref() != Some("paused") && !self.cli.sleeve_paused
+            } else {
+                true
+            };
+            data.is_playing = playing_shot;
+            self.local_playing = playing_shot;
+            self.motor.theta = if playing_shot { 0.42 } else { 0.0 };
+            if playing_shot {
+                self.tonearm.snap_tracking(data.progress.unwrap_or(0.28));
+            }
             if let Some(ref mut hud_ctrl) = self.hud {
                 if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
                     emit(&format!(

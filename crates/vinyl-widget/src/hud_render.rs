@@ -6,14 +6,13 @@
 use windows::core::w;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteInlineObject, IDWriteTextFormat,
@@ -21,6 +20,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+};
+use crate::hud_glass::{
+    composite_squircle_shadow_under, draw_hud_glass_surface, HudSurfaceStyle,
 };
 use crate::hud_layout::{compact_source_name, format_timecode};
 pub use crate::hud_layout::{hud_btn_centers, hud_vertical_layout, HudButton};
@@ -57,6 +59,7 @@ pub struct HudRenderData {
     pub progress: Option<f32>,
     pub end_sec: f64,
     pub light_theme: bool,
+    pub is_sleeve: bool,
     pub accent_rgb: [f32; 3],
     pub hover_btn: Option<HudButton>,
     pub hover_title: bool,
@@ -100,6 +103,7 @@ impl Default for HudRenderData {
             progress: None,
             end_sec: 0.0,
             light_theme: false,
+            is_sleeve: false,
             accent_rgb: DARK_AMBER_RGB,
             hover_btn: None,
             hover_title: false,
@@ -152,87 +156,12 @@ pub fn sample_preview_hud_data_custom(
         progress: prog,
         end_sec,
         light_theme,
+        is_sleeve: false,
         accent_rgb,
         hover_btn: None,
         hover_title: false,
         bar_expand: if seek_preview && !no_progress { 1.0 } else { 0.0 },
         seek_preview_pct: (seek_preview && !no_progress).then_some(0.42),
-    }
-}
-
-/// Composites an analytical 10:30 Gaussian CDF (`1 - Phi(d / sigma)`) rounded-box SDF drop shadow
-/// *under* the premultiplied BGRA foreground (`DST_OVER`). Uses a warm brown-gray tint in light
-/// mode (`rgb(50, 42, 32)`), a smooth `smoothstep(-0.5, 0.5, pill_d)` inner edge mask to prevent
-/// 1px dark seams on D2D anti-aliased corners, and a smooth outer window forcing strict zero alpha
-/// on all 4 outer borders (`max_r = 16.5` inside `HUD_SHADOW_PAD = 22.0`).
-pub fn composite_sdf_shadow_under(
-    pixels: &mut [u8],
-    phys_w: u32,
-    phys_h: u32,
-    dpi: u32,
-    pill_w: f32,
-    light_theme: bool,
-) {
-    let scale = dpi.max(96) as f32 / 96.0;
-    let rad = 14.0f32;
-    let cx = HUD_SHADOW_PAD + pill_w * 0.5;
-    let cy_pill = HUD_SHADOW_PAD + HUD_PILL_H * 0.5;
-    let hx = pill_w * 0.5 - rad;
-    let hy = HUD_PILL_H * 0.5 - rad;
-    let sigma = 4.6f32;
-    let max_r = 16.5f32;
-    let win_span = 5.5f32;
-
-    let (off_x, off_y, shrink, peak_a, sh_r, sh_g, sh_b) = if light_theme {
-        (3.0f32, 5.5f32, 1.5f32, 0.14f32, 50.0 / 255.0, 42.0 / 255.0, 32.0 / 255.0)
-    } else {
-        (2.4f32, 4.8f32, 1.2f32, 0.44f32, 0.0f32, 0.0f32, 0.0f32)
-    };
-    let cx_shadow = cx + off_x;
-    let cy_shadow = cy_pill + off_y;
-
-    for py in 0..phys_h {
-        let ly = (py as f32 + 0.5) / scale;
-        let qy_pill = (ly - cy_pill).abs() - hy;
-        let qy_sh = (ly - cy_shadow).abs() - hy;
-        let row_off = (py * phys_w * 4) as usize;
-        for px in 0..phys_w {
-            let lx = (px as f32 + 0.5) / scale;
-            let qx_pill = (lx - cx).abs() - hx;
-            let pill_d = qx_pill.max(0.0).hypot(qy_pill.max(0.0)) + qx_pill.max(qy_pill).min(0.0) - rad;
-            if pill_d <= -0.5 {
-                continue; // Never darken through the matte pill interior.
-            }
-            let qx_sh = (lx - cx_shadow).abs() - hx;
-            let d_sh = qx_sh.max(0.0).hypot(qy_sh.max(0.0)) + qx_sh.max(qy_sh).min(0.0) - rad + shrink;
-            if d_sh >= max_r {
-                continue;
-            }
-            let ot = (pill_d + 0.5).clamp(0.0, 1.0);
-            let outside_mask = ot * ot * (3.0 - 2.0 * ot);
-            let wt = ((max_r - d_sh) / win_span).clamp(0.0, 1.0);
-            let win = wt * wt * (3.0 - 2.0 * wt);
-            let x = d_sh / sigma;
-            let cdf = 0.5 * (1.0 - (0.797_884_56 * x * (1.0 + 0.044_715 * x * x)).tanh());
-            let sa = (peak_a * cdf * win * outside_mask).clamp(0.0, 1.0);
-            if sa <= 0.0 {
-                continue;
-            }
-            let idx = row_off + (px * 4) as usize;
-            let fg_b = pixels[idx] as f32 / 255.0;
-            let fg_g = pixels[idx + 1] as f32 / 255.0;
-            let fg_r = pixels[idx + 2] as f32 / 255.0;
-            let fg_a = pixels[idx + 3] as f32 / 255.0;
-            let inv_fg = 1.0 - fg_a;
-            let out_a = (fg_a + sa * inv_fg).clamp(0.0, 1.0);
-            let out_b = (fg_b + sh_b * sa * inv_fg).clamp(0.0, out_a);
-            let out_g = (fg_g + sh_g * sa * inv_fg).clamp(0.0, out_a);
-            let out_r = (fg_r + sh_r * sa * inv_fg).clamp(0.0, out_a);
-            pixels[idx] = (out_b * 255.0).round() as u8;
-            pixels[idx + 1] = (out_g * 255.0).round() as u8;
-            pixels[idx + 2] = (out_r * 255.0).round() as u8;
-            pixels[idx + 3] = (out_a * 255.0).round() as u8;
-        }
     }
 }
 
@@ -382,15 +311,11 @@ impl HudRenderer {
             let pt = HUD_SHADOW_PAD;
             let pr = HUD_SHADOW_PAD + pill_w;
             let pb = HUD_SHADOW_PAD + HUD_PILL_H;
-            let rad = 14.0;
+            let style = HudSurfaceStyle::for_hud(data.is_sleeve, data.light_theme, data.accent_rgb);
+            draw_hud_glass_surface(&self.d2d, &rt, rect(pl, pt, pr, pb), &style);
 
-            // High-opacity matte pill surface (honest finish without fake Backdrop blur).
-            let (bg, border, hi_peak, hi_mid, fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
+            let (fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
                 (
-                    color(0.980, 0.973, 0.961, 0.95), // #FAF8F5 @ 95%
-                    color(0.149, 0.125, 0.094, 0.10),
-                    color(1.0, 1.0, 1.0, 0.84),
-                    color(1.0, 1.0, 1.0, 0.24),
                     color(0.110, 0.106, 0.098, 0.96), // #1C1B19
                     color(0.420, 0.396, 0.365, 0.92), // #6B655D
                     color(0.0, 0.0, 0.0, 0.075),
@@ -398,53 +323,12 @@ impl HudRenderer {
                 )
             } else {
                 (
-                    color(0.078, 0.086, 0.114, 0.91), // #14161D @ 91%
-                    color(1.0, 1.0, 1.0, 0.11),
-                    color(1.0, 1.0, 1.0, 0.11),
-                    color(1.0, 1.0, 1.0, 0.025),
                     color(0.949, 0.957, 0.973, 0.96), // #F2F4F8
                     color(0.604, 0.635, 0.698, 0.90), // #9AA2B2
                     color(1.0, 1.0, 1.0, 0.105),
                     color(1.0, 1.0, 1.0, 0.105),
                 )
             };
-
-            let pill_rr = D2D1_ROUNDED_RECT {
-                rect: rect(pl, pt, pr, pb),
-                radiusX: rad,
-                radiusY: rad,
-            };
-            if let Ok(br_bg) = rt.CreateSolidColorBrush(&bg, None) {
-                rt.FillRoundedRectangle(&pill_rr, &br_bg);
-            }
-            // CNC angled 10:30 inner chamfer highlight wrapping smoothly around upper rounded corners.
-            let stops = [
-                D2D1_GRADIENT_STOP { position: 0.0, color: hi_peak },
-                D2D1_GRADIENT_STOP { position: 0.26, color: hi_mid },
-                D2D1_GRADIENT_STOP { position: 0.58, color: color(1.0, 1.0, 1.0, 0.0) },
-            ];
-            if let Ok(gsc) = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: v2(pl + pill_w * 0.32, pt + 1.0),
-                    endPoint: v2(pl + pill_w * 0.54, pb - 1.0),
-                };
-                if let Ok(br_hi) = rt.CreateLinearGradientBrush(&props, None, &gsc) {
-                    let hi_rr = D2D1_ROUNDED_RECT {
-                        rect: rect(pl + 1.25, pt + 1.25, pr - 1.25, pb - 1.25),
-                        radiusX: rad - 1.25,
-                        radiusY: rad - 1.25,
-                    };
-                    rt.DrawRoundedRectangle(&hi_rr, &br_hi, 1.0, None);
-                }
-            }
-            if let Ok(br_bd) = rt.CreateSolidColorBrush(&border, None) {
-                let bd_rr = D2D1_ROUNDED_RECT {
-                    rect: rect(pl + 0.5, pt + 0.5, pr - 0.5, pb - 0.5),
-                    radiusX: rad - 0.5,
-                    radiusY: rad - 0.5,
-                };
-                rt.DrawRoundedRectangle(&bd_rr, &br_bd, 1.0, None);
-            }
 
             // Left text column (8.0 DIP strict breathing gap before Prev hitbox at pr - 81.0).
             let v = hud_vertical_layout(data.progress.is_some());
@@ -494,8 +378,13 @@ impl HudRenderer {
                 }
             } else {
                 let mut sub_left = text_left;
-                if data.has_session && data.is_playing {
-                    let dot_col = color(data.accent_rgb[0], data.accent_rgb[1], data.accent_rgb[2], 0.96);
+                if data.has_session {
+                    // Always keep dot slot visible (muted #6B7280 when paused) so subtitle X never shifts!
+                    let dot_col = if data.is_playing {
+                        color(data.accent_rgb[0], data.accent_rgb[1], data.accent_rgb[2], 0.96)
+                    } else {
+                        color(0.420, 0.447, 0.502, 0.90) // #6B7280
+                    };
                     if let Ok(br_dot) = rt.CreateSolidColorBrush(&dot_col, None) {
                         rt.FillEllipse(
                             &D2D1_ELLIPSE {
@@ -676,7 +565,13 @@ impl HudRenderer {
                     rt.FillRoundedRectangle(&tr_rr, &br_tr);
                 }
                 let fx = tx0 + (tx1 - tx0) * pct;
-                let fill_col = color(data.accent_rgb[0], data.accent_rgb[1], data.accent_rgb[2], 0.94);
+                let fill_col = if data.is_playing {
+                    color(data.accent_rgb[0], data.accent_rgb[1], data.accent_rgb[2], 0.94)
+                } else if data.light_theme {
+                    color(0.0, 0.0, 0.0, 0.20)
+                } else {
+                    color(1.0, 1.0, 1.0, 0.24)
+                };
                 if pct > 0.002 {
                     if let Ok(br_fl) = rt.CreateSolidColorBrush(&fill_col, None) {
                         let fl_rr = D2D1_ROUNDED_RECT {
@@ -719,7 +614,17 @@ impl HudRenderer {
             let mut pixels = vec![0u8; (stride * phys_h) as usize];
             bmp.CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
-            composite_sdf_shadow_under(&mut pixels, phys_w, phys_h, dpi_clamped, pill_w, data.light_theme);
+            composite_squircle_shadow_under(
+                &mut pixels,
+                phys_w,
+                phys_h,
+                dpi_clamped,
+                pill_w,
+                HUD_PILL_H,
+                HUD_SHADOW_PAD,
+                style.corner_r,
+                data.light_theme,
+            );
 
             Ok((phys_w, phys_h, pixels))
         }
