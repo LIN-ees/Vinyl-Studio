@@ -91,21 +91,6 @@ impl WidgetApp {
         self.cfg.save();
     }
 
-    pub(crate) fn flush_pending_cover_swap(&mut self) {
-        let Some((cov_opt, pal, is_default)) = self.pending_swap.take() else { return };
-        if is_default {
-            self.smtc_palette = None;
-            if let Some(ref mut r) = self.renderer {
-                r.set_cover_and_palette_ex(self.default_cover.0, &self.default_cover.1, self.default_palette, false);
-            }
-        } else if let Some((sz, rgba)) = cov_opt {
-            self.smtc_palette = Some(pal);
-            if let Some(ref mut r) = self.renderer {
-                r.set_cover_and_palette_ex(sz, &rgba, pal, true);
-            }
-        }
-    }
-
     pub(crate) fn sync_sleeve_hit_and_renderer(&mut self) {
         let is_sleeve = self.cfg.plinth.is_sleeve();
         let is_light = self.sleeve_light_override.unwrap_or_else(is_system_light_theme);
