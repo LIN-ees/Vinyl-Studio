@@ -1156,8 +1156,12 @@ fn oklab_lerp_preserves_mid_saturation_and_gamut_bounds() {
     assert_eq!(VinylPalette::lerp_oklab(p0, p1, 1.0), p1);
 }
 
+// Serialize headless DX12 WARP tests to avoid concurrent `d3d10warp.dll` access violations on CI runners.
+static HEADLESS_GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn crossfade_lazy_alloc_and_settlement_headless() {
+    let _gpu_guard = HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use crate::renderer::VinylRenderer;
     let cover_a = vec![40u8; 64 * 64 * 4];
     let mut cover_b = vec![20u8; 64 * 64 * 4];
@@ -1185,6 +1189,7 @@ fn crossfade_lazy_alloc_and_settlement_headless() {
 
 #[test]
 fn crossfade_midframe_t05_linear_blend_no_gray_mud() {
+    let _gpu_guard = HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use crate::renderer::{VinylRenderer, BAKE_SIZE};
     let make_cover = |r: u8, g: u8, b: u8| -> Vec<u8> {
         let mut out = vec![0u8; 64 * 64 * 4];
@@ -1482,6 +1487,7 @@ fn fullscreen_guard_click_back_into_borderless_game_rehides() {
 
 #[test]
 fn sleeve_cross_resolution_135_to_512_crossfade_headless() {
+    let _gpu_guard = HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use crate::renderer::VinylRenderer;
     use crate::sleeve::SleeveState;
     let make_cov = |sz: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
@@ -1687,6 +1693,7 @@ fn hd_cover_disk_cache_atomic_lru_eviction_and_corrupt_auto_heal() {
 
 #[test]
 fn hd_cover_config_default_false_and_in_place_gpu_upgrade_preserves_palette_without_rebake() {
+    let _gpu_guard = HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use crate::palette::VinylPalette;
     use crate::renderer::VinylRenderer;
     use crate::sleeve::SleeveState;
@@ -1717,6 +1724,7 @@ fn hd_cover_config_default_false_and_in_place_gpu_upgrade_preserves_palette_with
 
 #[test]
 fn hd_cover_in_place_upgrade_never_flashes_prev_albedo_on_disc_center_label() {
+    let _gpu_guard = HEADLESS_GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     use crate::palette::VinylPalette;
     use crate::renderer::VinylRenderer;
     use crate::sleeve::SleeveState;
