@@ -108,17 +108,26 @@ fn sample_cover_glass(
       let s = textureSampleLevel(tex, samp, clamp(uv + vec2<f32>(0.0,  step_uv), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let w = textureSampleLevel(tex, samp, clamp(uv + vec2<f32>(-step_uv, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
       let e = textureSampleLevel(tex, samp, clamp(uv + vec2<f32>( step_uv, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-      let mn = min(c, min(min(n, s), min(w, e)));
-      let mx = max(c, max(max(n, s), max(w, e)));
-      let contrast = mx - mn;
-      // Gentle flat-zone deblock so `8×8` NetEase JPEG artifacts are not amplified by CAS.
-      let flat_mask = 1.0 - smoothstep(0.02, 0.08, max(contrast.r, max(contrast.g, contrast.b)));
+      // Perceptual Gamma/sRGB Y-CAS (tex_cover is non-sRGB Rgba8Unorm, already Gamma-encoded!).
+      let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+      let yc = dot(c, luma_w);
+      let yn = dot(n, luma_w);
+      let ys = dot(s, luma_w);
+      let yw = dot(w, luma_w);
+      let ye = dot(e, luma_w);
+      let y_min = min(yc, min(min(yn, ys), min(yw, ye)));
+      let y_max = max(yc, max(max(yn, ys), max(yw, ye)));
+      // Preserve v0.5.0b flat-zone deblock so 8x8 NetEase JPEG artifacts are not amplified by CAS.
+      let flat_mask = 1.0 - smoothstep(0.02, 0.08, y_max - y_min);
       let c_clean = mix(c, (n + s + w + e) * 0.25, 0.14 * flat_mask * smoothstep(1.4, 2.0, upscale_ratio));
-      let amp = sqrt(clamp(min(mn, vec3<f32>(1.0) - mx) / max(mx, vec3<f32>(1e-4)), vec3<f32>(0.0), vec3<f32>(1.0)));
+      let y_clean = dot(c_clean, luma_w);
+      let amp = sqrt(clamp(min(y_min, 1.0 - y_max) / max(y_max, 1e-4), 0.0, 1.0));
       let cas_str = clamp((upscale_ratio - 1.25) / 1.0, 0.0, 0.85) * (1.0 - smoothstep(0.0, 0.35, bevel_t));
       let peak = -1.0 / mix(8.0, 5.2, cas_str);
       let w_cas = amp * peak;
-      let sharp = clamp((c_clean + (n + s + w + e) * w_cas) / (vec3<f32>(1.0) + 4.0 * w_cas), vec3<f32>(0.0), vec3<f32>(1.0));
+      let y_sharp = (y_clean + (yn + ys + yw + ye) * w_cas) / (1.0 + 4.0 * w_cas);
+      let y_out = clamp(y_sharp, y_min, y_max);
+      let sharp = clamp(c_clean + vec3<f32>(y_out - y_clean), vec3<f32>(0.0), vec3<f32>(1.0));
       c = mix(c_clean, sharp, smoothstep(1.25, 1.55, upscale_ratio));
     }
     let mip_c = textureSampleLevel(tex, samp, uv, target_lod).rgb;
@@ -208,14 +217,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = linear_to_srgb_v3(mix(srgb_to_linear_v3(prev_c), srgb_to_linear_v3(col), cf_t));
   }
 
-  // Subtle zero-mean micro-grain strictly for upscaled low-res covers (`upscale_ratio > 1.5`).
-  // HD covers (`<= 1.5`) stay at exact `0.0` grain.
+  // Subtle zero-mean IGN micro-grain strictly in perceptual Gamma/sRGB space (`upscale_ratio > 1.5`).
+  // HD / custom 512 covers (`<= 1.5`) stay at exact `0.0` grain.
   let active_dim = mix(dim_prev.x, dim_cur.x, cf_t);
   let upscale_ratio_px = sleeve_px_w / max(active_dim, 1.0);
   let grain_amt = smoothstep(1.5, 2.0, upscale_ratio_px) * (1.0 - bevel_t);
   if (grain_amt > 0.001) {
-    let g_n = fract(sin(dot(floor(in.pos.xy), vec2<f32>(12.9898, 78.233))) * 43758.5453) - 0.5;
-    col = col + vec3<f32>(g_n * 0.016 * grain_amt);
+    let ign = fract(52.9829189 * fract(dot(floor(in.pos.xy), vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    col = clamp(col + vec3<f32>(ign * 0.016 * grain_amt), vec3<f32>(0.0), vec3<f32>(1.0));
   }
 
   // True vinyl-through-glass refraction when disc slides behind the 7.5 DIP bevel!
@@ -252,12 +261,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   col = col * (1.0 - (0.025 + 0.04 * bright_cover) * groove_band * (1.0 - 0.85 * k_dot));
 
   // Inner frost brightening on glass lip (`10:30` sculpted bevel + `4:30` counter-reflection).
-  let key_str = select(mix(0.46, 0.34, dark_cover), 0.62, is_light);
-  let fill_str = select(0.28, 0.18, is_light);
+  let drop_hover = clamp(u.is_playing - 2.0 * step(1.5, u.is_playing), 0.0, 1.0);
+  let key_str = select(mix(0.46, 0.34, dark_cover), 0.62, is_light) + 0.58 * drop_hover;
+  let fill_str = select(0.28, 0.18, is_light) + 0.28 * drop_hover;
   let bevel_rim = smoothstep(-px_w * 2.2, -px_w * 0.25, d_sleeve) * (1.0 - smoothstep(-px_w * 0.1, px_w * 0.5, d_sleeve));
   let bevel_band = pow(bevel_t, 1.35);
   let rim_col = vec3<f32>(0.97, 0.985, 1.0);
+  let hover_tint = mix(rim_col, vec3<f32>(0.72, 0.82, 0.96), bright_cover * 0.85);
   col = col + rim_col * (bevel_band * (0.14 * k_dot + 0.06 * f_dot) + bevel_rim * (key_str * k_dot + fill_str * f_dot));
+  col = col + hover_tint * (bevel_band * drop_hover * (0.28 * k_dot + 0.16 * f_dot + 0.11));
+  col = mix(col, col + vec3<f32>(0.025) * (1.0 - bright_cover), drop_hover * (1.0 - bevel_t));
 
   // Soft interior contact AO biased away from the `10:30` lit edge so pure white covers
   // separate cleanly from `#EFECE6` warm paper without looking double-bordered.

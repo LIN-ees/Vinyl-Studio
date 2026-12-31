@@ -76,6 +76,7 @@ pub struct CliOpts {
     pub sleeve_flipped: bool,
     pub sleeve_phase: Option<String>,
     pub preview_cover: Option<PathBuf>,
+    pub preview_drop_hover: bool,
     pub hd_cover_probe: Option<(String, String, String, PathBuf, PathBuf)>,
 }
 
@@ -106,6 +107,7 @@ pub fn parse_cli() -> CliOpts {
         sleeve_flipped: false,
         sleeve_phase: None,
         preview_cover: None,
+        preview_drop_hover: false,
         hd_cover_probe: None,
     };
     let mut it = env::args().skip(1);
@@ -149,6 +151,7 @@ pub fn parse_cli() -> CliOpts {
             "--sleeve-flipped" => opts.sleeve_flipped = true,
             "--sleeve-phase" => opts.sleeve_phase = it.next(),
             "--preview-cover" => opts.preview_cover = it.next().map(PathBuf::from),
+            "--preview-drop-hover" => opts.preview_drop_hover = true,
             "--hd-cover-probe" => {
                 if let (Some(t), Some(a), Some(al), Some(th), Some(out)) =
                     (it.next(), it.next(), it.next(), it.next(), it.next())
@@ -408,7 +411,7 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
                     ));
                     initial_state = Some(s);
                 }
-                SmtcEvent::CoverRgba { size, rgba, palette } => {
+                SmtcEvent::CoverRgba { size, rgba, palette, .. } => {
                     emit(&format!(
                         "[+{:.0}ms] COVER_RGBA size={size} bytes={} base=({:.2},{:.2},{:.2}) accent=({:.2},{:.2},{:.2}) rim=({:.2},{:.2},{:.2})",
                         t0.elapsed().as_secs_f64() * 1000.0,
@@ -502,6 +505,10 @@ impl WidgetApp {
                 }
                 Err(e) => emit(&format!("PREVIEW_COVER_ERR path={} err={e}", cov_path.display())),
             }
+        }
+        if self.cli.preview_drop_hover {
+            self.drop_hover_valid = true;
+            self.drop_hover_t = 1.0;
         }
         if self.cfg.plinth.is_sleeve() {
             self.sleeve.flipped = self.cli.sleeve_flipped;

@@ -94,9 +94,22 @@ pub fn disc_wgsl(finish: FinishKind) -> String {
         FinishKind::Holo => ("0.32", "0.58", "0.36"),
         FinishKind::Pearl => ("0.45", "0.38", "0.36"),
     };
+    let classic_rim = if finish == FinishKind::Classic {
+        r#"
+  // Classic-only inset 0.4 DIP lathe-cut rim highlight (`fwidth`-antialiased, strictly inside DISC_R).
+  let c_hw = max(0.25 / 130.0, dr * 0.85);
+  let c_r = DISC_R - 0.0048;
+  let c_edge = smoothstep(c_r - c_hw * 1.4, c_r, r) * (1.0 - smoothstep(c_r, c_r + c_hw * 1.1, r));
+  let c_lit = 0.30 + 0.70 * max(0.0, dot(rad_dir, L1));
+  col = col + vec3<f32>(0.84, 0.86, 0.90) * c_edge * c_lit * 0.16;
+"#
+    } else {
+        ""
+    };
     let body = DISC_BODY
         .replace("/*__SAMPLE_BLOCK__*/", liq_sample)
         .replace("/*__FINISH_BLOCK__*/", finish_block)
+        .replace("/*__CLASSIC_RIM__*/", classic_rim)
         .replace("__RIM_MIX__", rim_mix)
         .replace("__BOW_MUL__", bow_mul)
         .replace("__SAT_MUL__", sat_mul);

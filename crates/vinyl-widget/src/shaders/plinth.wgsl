@@ -215,16 +215,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let br_rim = max(0.0, dot(normalize(led_rel + vec2<f32>(1e-5)), -key_xy));
     let bezel_col = col * 0.34 + vec3<f32>(0.16, 0.16, 0.17) * br_rim * 0.35;
     col = mix(col, bezel_col, bezel * 0.90);
+    // Decode `is_playing` from `2.0 * playing_01 + hover_t` so paused drag-hover never lights LED!
+    let playing_led = step(1.5, u.is_playing);
     let h_t = 1.0 - smoothstep(0.0085, 0.022, led_d);
     let halo_str = select(0.24, 0.13, u.plinth_id == 1);
     let halo_col = select(vec3<f32>(0.90, 0.48, 0.12), vec3<f32>(0.84, 0.42, 0.08), u.plinth_id == 1);
-    col = mix(col, halo_col, h_t * h_t * u.is_playing * halo_str);
+    col = mix(col, halo_col, h_t * h_t * playing_led * halo_str);
     let led_core = 1.0 - smoothstep(0.0068, 0.0092, led_d);
     let glint_d = length(led_rel - vec2<f32>(-0.0020, 0.0022));
     let glint = 1.0 - smoothstep(0.0015, 0.0048, glint_d);
     let off_pin = vec3<f32>(0.15, 0.145, 0.14);
     let on_jewel = mix(vec3<f32>(0.88, 0.44, 0.07), vec3<f32>(1.00, 0.78, 0.36), glint * 0.72);
-    let led_col = mix(off_pin, on_jewel, u.is_playing);
+    let led_col = mix(off_pin, on_jewel, playing_led);
     col = mix(col, led_col, led_core);
 
     let out_a = mask * body_a;

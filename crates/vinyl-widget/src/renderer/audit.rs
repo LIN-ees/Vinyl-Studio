@@ -39,7 +39,7 @@ pub(crate) fn render_audit_png(
     let view = rt.create_view(&Default::default());
     // Step fluid a couple frames if auditing Liquid so ripples are settled naturally
     let fluid_step = finish == FinishKind::Liquid;
-    renderer.render_to_view(&view, theta, 0.6283185, arm_angle, lift_height, 1.25, 0.0, 0.0, 0.35, fluid_step, true);
+    renderer.render_to_view(&view, theta, 0.6283185, arm_angle, lift_height, 1.25, 0.0, 0.0, 0.35, fluid_step, true, 0.0);
 
     // Align bytes_per_row to 256 (required by DX12 copy_texture_to_buffer for non-512 widths like 737).
     let unpadded = rt_w * 4;

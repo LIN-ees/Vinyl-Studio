@@ -111,8 +111,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     col = col * (0.68 + 0.42 * p_lit) + key_warm * rim_bevel * (0.14 + 0.30 * ld1);
   }
 
+  let drop_hover = clamp(u.is_playing - 2.0 * step(1.5, u.is_playing), 0.0, 1.0);
   let disc_rim = smoothstep(DISC_R - 0.016, DISC_R - 0.003, r) * (1.0 - smoothstep(DISC_R - 0.003, DISC_R + 0.003, r));
-  col = col + spec_tint * disc_rim * (0.22 + 0.34 * max(0.0, dot(rad_dir, L1)));
+  let hover_lip = select(0.38 * drop_hover, 0.0, is_sleeve);
+  col = col + spec_tint * disc_rim * (0.22 + hover_lip + 0.34 * max(0.0, dot(rad_dir, L1)));
+  /*__CLASSIC_RIM__*/
+  if (!is_sleeve && drop_hover > 0.001) {
+    let lbl_halo = smoothstep(LABEL_R - 0.008, LABEL_R + 0.004, r) * (1.0 - smoothstep(LABEL_R + 0.004, LABEL_R + 0.036, r));
+    col = col + vec3<f32>(0.96, 0.98, 1.0) * lbl_halo * drop_hover * 0.40;
+  }
 
   // Negative LOD bias (0.72x gradient) is STRICTLY isolated to the center label!
   if (r < LABEL_R + 0.005) {
@@ -131,6 +138,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     lbl_col = lbl_col * mix(0.62, 1.0, smoothstep(SPINDLE_R - 0.002, SPINDLE_R + 0.005, r));
     if (cf_t < 0.999) {
       lbl_col = linear_to_srgb_v3(mix(srgb_to_linear_v3(prev_lbl_srgb), srgb_to_linear_v3(lbl_col), cf_t));
+    }
+    if (!is_sleeve && drop_hover > 0.001) {
+      lbl_col = lbl_col + vec3<f32>(0.035) * drop_hover;
     }
     col = mix(col, lbl_col, lbl_mask);
   }

@@ -117,9 +117,9 @@ pub struct VinylRenderer {
 
     u_pl_layout: wgpu::PipelineLayout,
     u_bg: wgpu::BindGroup,
-    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: Option<wgpu::RenderPipeline>,
     plinth_pipeline: Option<wgpu::RenderPipeline>,
-    tonearm_pipeline: wgpu::RenderPipeline,
+    tonearm_pipeline: Option<wgpu::RenderPipeline>,
     sleeve_bgl: Option<wgpu::BindGroupLayout>,
     sleeve_pipeline: Option<wgpu::RenderPipeline>,
     sleeve_bg: Option<wgpu::BindGroup>,
@@ -279,13 +279,27 @@ impl VinylRenderer {
             layout: &u_bgl,
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
         });
-        let shadow_pipeline = create_shadow_pipeline(&device, &u_pl_layout, target_format);
+        let shadow_pipeline = if !initial_plinth.has_plinth() {
+            Some(create_shadow_pipeline(&device, &u_pl_layout, target_format))
+        } else {
+            None
+        };
         let plinth_pipeline = if initial_plinth.has_plinth() {
             Some(create_plinth_pipeline(&device, &u_pl_layout, target_format))
         } else {
             None
         };
-        let tonearm_pipeline = create_tonearm_pipeline(&device, &u_pl_layout, target_format);
+        let tonearm_pipeline = if !initial_plinth.is_sleeve() {
+            Some(create_tonearm_pipeline(&device, &u_pl_layout, target_format))
+        } else {
+            None
+        };
+        let (sleeve_bgl, sleeve_pipeline) = if initial_plinth.is_sleeve() {
+            let (bgl, pl) = create_sleeve_pipeline(&device, target_format);
+            (Some(bgl), Some(pl))
+        } else {
+            (None, None)
+        };
 
         let (disc_bgl, disc_pl_layout) = create_disc_bgl(&device);
         if initial_finish == FinishKind::Liquid {
@@ -354,8 +368,8 @@ impl VinylRenderer {
             shadow_pipeline,
             plinth_pipeline,
             tonearm_pipeline,
-            sleeve_bgl: None,
-            sleeve_pipeline: None,
+            sleeve_bgl,
+            sleeve_pipeline,
             sleeve_bg: None,
             sleeve_state: (crate::sleeve::SLEEVE_CX_RIGHT, crate::sleeve::SLEEVE_CX_RIGHT, crate::sleeve::DISC_SCALE_BASE, 0.0, false, false),
             disc_bgl,
@@ -371,10 +385,10 @@ impl VinylRenderer {
             adapter_name,
             uniforms,
         };
-        let t_bake = Instant::now();
         if initial_plinth.is_sleeve() {
-            this.ensure_sleeve_pipeline();
+            this.rebuild_sleeve_bg();
         }
+        let t_bake = Instant::now();
         this.bake_static();
         this.timing.bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
         Ok(this)
@@ -416,8 +430,14 @@ impl VinylRenderer {
         self.uniforms.plinth_id = plinth.plinth_id();
         self.uniforms.has_plinth = if plinth.has_plinth() { 1.0 } else { 0.0 };
         self.uniforms.plinth_scale = plinth.scene_scale();
+        if !plinth.has_plinth() && self.shadow_pipeline.is_none() {
+            self.shadow_pipeline = Some(create_shadow_pipeline(&self.device, &self.u_pl_layout, self.target_format));
+        }
         if plinth.has_plinth() && self.plinth_pipeline.is_none() {
             self.plinth_pipeline = Some(create_plinth_pipeline(&self.device, &self.u_pl_layout, self.target_format));
+        }
+        if !plinth.is_sleeve() && self.tonearm_pipeline.is_none() {
+            self.tonearm_pipeline = Some(create_tonearm_pipeline(&self.device, &self.u_pl_layout, self.target_format));
         }
         if plinth.is_sleeve() {
             self.ensure_sleeve_pipeline();
@@ -472,6 +492,7 @@ impl VinylRenderer {
         fluid_energy: f32,
         step_fluid: bool,
         is_playing: bool,
+        drop_hover_t: f32,
     ) {
         self.uniforms.theta = theta;
         self.uniforms.visual_omega = visual_omega;
@@ -497,7 +518,8 @@ impl VinylRenderer {
         self.uniforms.time = time;
         self.uniforms.tilt_x = tilt_x;
         self.uniforms.tilt_y = tilt_y;
-        self.uniforms.is_playing = if is_playing { 1.0 } else { 0.0 };
+        // Zero-bloat `112 B` packing: bit >= 1.5 encodes `is_playing`; fractional [0, 1] encodes `drop_hover_t`.
+        self.uniforms.is_playing = (if is_playing { 2.0 } else { 0.0 }) + drop_hover_t.clamp(0.0, 1.0);
         self.uniforms.base_tint[3] = if is_sleeve && self.sleeve_cf_active {
             -(1.0 + self.sleeve_cf_t)
         } else {
@@ -539,8 +561,8 @@ impl VinylRenderer {
                 rp.set_bind_group(0, &self.u_bg, &[]);
                 rp.set_vertex_buffer(0, self.plinth_vbuf.slice(..));
                 rp.draw(0..6, 0..1);
-            } else {
-                rp.set_pipeline(&self.shadow_pipeline);
+            } else if let Some(ref sh_pl) = self.shadow_pipeline {
+                rp.set_pipeline(sh_pl);
                 rp.set_bind_group(0, &self.u_bg, &[]);
                 rp.set_vertex_buffer(0, self.shadow_vbuf.slice(..));
                 rp.set_index_buffer(self.shadow_ibuf.slice(..), wgpu::IndexFormat::Uint16);
@@ -566,10 +588,12 @@ impl VinylRenderer {
                 else { draw_disc(&mut rp); draw_sleeve(&mut rp); }
             } else {
                 draw_disc(&mut rp);
-                rp.set_pipeline(&self.tonearm_pipeline);
-                rp.set_bind_group(0, &self.u_bg, &[]);
-                rp.set_vertex_buffer(0, self.arm_vbuf.slice(..));
-                rp.draw(0..4, 0..1);
+                if let Some(ref ta_pl) = self.tonearm_pipeline {
+                    rp.set_pipeline(ta_pl);
+                    rp.set_bind_group(0, &self.u_bg, &[]);
+                    rp.set_vertex_buffer(0, self.arm_vbuf.slice(..));
+                    rp.draw(0..4, 0..1);
+                }
             }
         }
         self.queue.submit(Some(enc.finish()));
@@ -588,6 +612,7 @@ impl VinylRenderer {
         fluid_energy: f32,
         step_fluid: bool,
         is_playing: bool,
+        drop_hover_t: f32,
     ) -> bool {
         let Some(ref surface) = self.surface else { return false };
         let frame = match surface.get_current_texture() {
@@ -607,7 +632,7 @@ impl VinylRenderer {
         let view = frame.texture.create_view(&Default::default());
         self.render_to_view(
             &view, theta, visual_omega, arm_angle, lift_height, time, tilt_x, tilt_y, fluid_energy,
-            step_fluid, is_playing,
+            step_fluid, is_playing, drop_hover_t,
         );
         frame.present();
         true

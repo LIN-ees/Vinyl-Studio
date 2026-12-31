@@ -32,7 +32,8 @@ use crate::win32_shell::{
     CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE, CMD_PLINTH_SLEEVE, CMD_PLINTH_SPACE_GRAY,
     CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
     CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_AUTO_HIDE_FS,
-    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_FETCH_HD_COVER, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_FETCH_HD_COVER, CMD_RESTORE_CUSTOM_COVER,
+    CMD_OPEN_CUSTOM_COVERS_DIR, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
     CMD_TOGGLE_VISIBILITY,
 };
 use crate::WidgetApp;
@@ -175,6 +176,19 @@ impl WidgetApp {
         }
     }
 
+    pub(crate) fn set_drop_hover(&mut self, valid: bool) {
+        if self.drop_hover_valid == valid {
+            return;
+        }
+        self.drop_hover_valid = valid;
+        self.last_step = std::time::Instant::now();
+        self.next_frame = self.last_step;
+        // Critical for paused 0-FPS wake-up so drag-hover glow lights up & clears immediately.
+        if let Some(ref w) = self.window {
+            w.request_redraw();
+        }
+    }
+
     pub(crate) fn is_cursor_on_exposed_sleeve_disc(&self) -> bool { false }
 
     pub(crate) fn sync_shell_state(&mut self) {
@@ -203,6 +217,7 @@ impl WidgetApp {
             show_hover_hud: self.cfg.show_hover_hud,
             hud_dynamic_accent: self.cfg.hud_dynamic_accent,
             fetch_hd_cover: self.cfg.fetch_hd_cover,
+            custom_cover_scope: self.active_custom_cover.map(|(_, s)| s),
             active_app_id: self.smtc_state.app_id.clone(),
             pinned_source: self.cfg.pinned_source.clone(),
             ignored_sources: self.cfg.ignored_sources.clone(),
@@ -522,6 +537,7 @@ impl WidgetApp {
                     apply_click_through_style(hwnd, self.cfg.click_through_locked);
                 }
                 if self.cfg.click_through_locked {
+                    self.set_drop_hover(false);
                     if let Some(ref mut h) = self.hud { h.hide_immediately(); }
                 }
                 self.cfg.save();
@@ -545,6 +561,8 @@ impl WidgetApp {
                     smtc.send(SmtcCommand::SetFetchHdCover(self.cfg.fetch_hd_cover));
                 }
             }
+            CMD_RESTORE_CUSTOM_COVER => self.handle_restore_original_artwork(),
+            CMD_OPEN_CUSTOM_COVERS_DIR => crate::cover_custom::open_custom_covers_folder(),
             CMD_TOGGLE_AUTOSTART => {
                 let next = !autostart::is_enabled();
                 emit(&match autostart::set_enabled(next) { Ok(()) => format!("AUTOSTART_SET enabled={next}"), Err(e) => format!("AUTOSTART_ERR={e}") });
@@ -574,13 +592,15 @@ impl WidgetApp {
         let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
         let crossfade_busy = self.renderer.as_ref().is_some_and(|r| r.is_crossfading());
         let sleeve_busy = self.cfg.plinth.is_sleeve() && self.sleeve.is_animating();
+        let hover_tgt = if self.drop_hover_valid { 1.0f32 } else { 0.0f32 };
+        let hover_busy = (self.drop_hover_t - hover_tgt).abs() > 1e-4;
         should_animate(
             self.currently_visible,
             self.is_effectively_playing(),
             self.motor.is_settled(),
             self.cfg.plinth.is_sleeve() || self.tonearm.is_settled(),
             liquid_busy,
-            crossfade_busy || sleeve_busy,
+            crossfade_busy || sleeve_busy || hover_busy,
         )
     }
 }

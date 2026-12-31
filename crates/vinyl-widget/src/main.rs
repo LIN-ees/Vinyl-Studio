@@ -5,6 +5,7 @@ mod app_focus;
 mod autostart;
 mod bench_runner;
 mod config;
+mod cover_custom;
 mod cover_hd;
 mod cover_http;
 mod drag;
@@ -30,6 +31,8 @@ mod tests;
 mod tray_icon;
 mod win32_shell;
 
+use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,6 +43,7 @@ use bench_runner::{
 use config::{
     resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
 };
+use cover_custom::{CustomCoverResult, CustomCoverScope, CustomCoverWorker};
 use drag::{DragEnd, DragPoll, DragState};
 use fullscreen_guard::FullscreenGuard;
 use hotkey::GlobalHotkey;
@@ -73,6 +77,7 @@ use winit::window::{Window, WindowAttributes, WindowId, WindowLevel};
 
 enum WidgetEvent {
     Smtc(SmtcEvent),
+    CustomCoverReady(CustomCoverResult),
     MenuCmd(usize),
     HudSeek(f32),
     CaptureLost,
@@ -136,6 +141,14 @@ pub(crate) struct WidgetApp {
     pub(crate) default_palette: VinylPalette,
     pub(crate) pending_swap: Option<(Option<(u32, Vec<u8>)>, VinylPalette, bool)>,
     pub(crate) sleeve_light_override: Option<bool>,
+    pub(crate) drop_hover_valid: bool,
+    pub(crate) drop_hover_t: f32,
+    pub(crate) pending_drop_batch: Option<PathBuf>,
+    pub(crate) cover_generation: u64,
+    pub(crate) cover_gen_atomic: Arc<AtomicU64>,
+    pub(crate) custom_worker: Option<CustomCoverWorker>,
+    pub(crate) active_custom_cover: Option<(u64, CustomCoverScope)>,
+    pub(crate) last_smtc_cover: Option<media_sync::SmtcOriginalCover>,
 
     pub(crate) motor: PlatterMotor,
     pub(crate) tonearm: TonearmKinematics,
@@ -189,6 +202,7 @@ impl WidgetApp {
                 eng,
                 step_fluid,
                 is_playing,
+                self.drop_hover_t,
             ) {
                 let now = Instant::now();
                 self.bench.record_frame(now, r.fluid_steps());
@@ -268,6 +282,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             .with_transparent(true)
             .with_resizable(false)
             .with_no_redirection_bitmap(true)
+            .with_drag_and_drop(true)
             .with_undecorated_shadow(false)
             .with_skip_taskbar(true)
             .with_window_level(if self.cfg.always_on_top {
@@ -404,9 +419,10 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: WidgetEvent) {
         match event {
             WidgetEvent::Smtc(SmtcEvent::State(snap)) => self.handle_smtc_state(snap),
-            WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette }) => {
-                self.handle_smtc_cover_rgba(size, rgba, palette);
+            WidgetEvent::Smtc(SmtcEvent::CoverRgba { size, rgba, palette, raw_bytes, smtc_hash }) => {
+                self.handle_smtc_cover_rgba(size, rgba, palette, raw_bytes, smtc_hash);
             }
+            WidgetEvent::CustomCoverReady(res) => self.handle_custom_cover_ready(res),
             WidgetEvent::Smtc(SmtcEvent::CoverHdUpgrade { size, rgba }) => {
                 self.handle_smtc_cover_hd_upgrade(size, rgba);
             }
@@ -462,7 +478,29 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             WindowEvent::ScaleFactorChanged { scale_factor, inner_size_writer } => {
                 self.handle_scale_factor_changed(scale_factor, inner_size_writer);
             }
-            WindowEvent::Focused(false) => { self.cancel_drag(true); }
+            WindowEvent::Focused(false) => {
+                self.cancel_drag(true);
+                self.set_drop_hover(false);
+            }
+            WindowEvent::HoveredFile(path) => {
+                let valid = !self.cfg.click_through_locked
+                    && self.smtc_state.has_session
+                    && cover_custom::is_supported_image_ext(&path);
+                self.set_drop_hover(valid);
+            }
+            WindowEvent::HoveredFileCancelled => {
+                self.set_drop_hover(false);
+            }
+            WindowEvent::DroppedFile(path) => {
+                self.set_drop_hover(false);
+                if !self.cfg.click_through_locked
+                    && self.smtc_state.has_session
+                    && cover_custom::is_supported_image_ext(&path)
+                {
+                    // Multi-file drop deduplication: keep only the last valid image in the batch.
+                    self.pending_drop_batch = Some(path);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) {
                     self.cancel_drag(true);
@@ -543,6 +581,9 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
 
         if self.poll_cli_modes(event_loop, now) {
             return;
+        }
+        if let Some(drop_path) = self.pending_drop_batch.take() {
+            self.dispatch_drop_cover(drop_path);
         }
 
         if self.drag.is_tracking() { self.poll_drag(); }
@@ -662,6 +703,14 @@ fn main() {
         default_palette,
         pending_swap: None,
         sleeve_light_override: None,
+        drop_hover_valid: false,
+        drop_hover_t: 0.0,
+        pending_drop_batch: None,
+        cover_generation: 0,
+        cover_gen_atomic: Arc::new(AtomicU64::new(0)),
+        custom_worker: None,
+        active_custom_cover: None,
+        last_smtc_cover: None,
         motor,
         tonearm: TonearmKinematics::default(),
         gravity: VirtualGravity::default(),

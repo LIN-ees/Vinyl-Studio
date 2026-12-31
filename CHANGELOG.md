@@ -3,6 +3,24 @@
 All notable user-facing changes to **Vinyl Studio** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2027-01-01
+
+### Added
+- **Direct Drag-and-Drop Custom Cover Override (`cover_custom.rs`)**: drop local `.png/.jpg/.jpeg/.webp/.bmp` artwork directly onto the widget (no `Shift` required) to override the current SMTC track/album cover. Decodes asynchronously off the UI thread via `fs::read` + `ImageReader::new(Cursor::new(&raw))` (never `ImageReader::open`), enforces `is_file()`, `<= 16 MiB`, and `image::Limits` (`<= 8192 px`, `<= 64 MiB`), applies EXIF orientation, center-crops to `512×512`, composites alpha over `#12141A`, and persists JPEG Q92 atomically under `%APPDATA%\VinylStudio\covers\` (Roaming, exempt from auto-eviction; `.\data\covers\` in portable mode).
+- **Restore & Discovery Menu Items (`Media Source`)**: `Restore Original Artwork (Album/Track)` (grayed when empty; immediately restores from `cover_cache/` or in-memory `last_smtc_raw_bytes` before optional background `WinHTTP` retry) and `Open Custom Covers Folder`. Expanded album placeholder blacklist (`single`, `ep`, `unknown`, `none`, `null`, `n/a`, `various`, `default`) while preserving parenthetical suffixes (`(Live)` vs studio).
+- **Dual-Mode `150 ms` Drag-Hover Glow (Zero `Uniforms` Growth)**: packs `drop_hover_t` into `u.is_playing = 2.0 * playing_01 + hover_t` (strictly keeping `Uniforms == 112 B`), waking paused `0 FPS` mode via `request_redraw()`, isolating `plinth.wgsl` LED (`step(1.5, u.is_playing)`), and resetting on `DroppedFile`, `HoveredFileCancelled`, `Focused(false)`, and `click_through_locked`.
+- **`Classic`-Only `0.4 DIP` Inset Rim Highlight**: `fwidth`-antialiased inner bevel highlight compiled solely into `FinishKind::Classic` (`DISC_R - 0.0048`, `borders_max_alpha == 0`).
+
+### Changed
+- **Perceptual-Gamma `Y`-CAS + IGN Micro-Grain (`sleeve.wgsl`)**: upgrades RGB CAS to Rec.709 luminance `Y`-CAS (preserving `v0.5.0b` flat-zone deblocking and clamping `Y_out` to `[Y_min, Y_max]`) and replaces the `sin/fract` noise hash with Interleaved Gradient Noise (`±0.008`, strictly in perceptual Gamma/sRGB space for `upscale_ratio > 1.5`).
+- **Empirical Size & Startup Optimization (`opt-level = "s"` + Lazy Dead Pipelines)**:
+  - Switching `[profile.release]` to `opt-level = "s"` cut `vinyl-widget.exe` from `7,260,160 B` (`6.92 MiB`) to **`5,577,216 B` (`5.32 MiB`, `-1.61 MiB` / `-23.2%`)**, `vinyl-studio-host.exe` from `599,552 B` (`585.5 KiB`) to **`544,768 B` (`532.0 KiB`, `-9.1%`)**, and portable zip from `3,290,489 B` to **`2,608,451 B` (`2.49 MiB`, `-20.7%`)** with zero D2D perf regression (`hud_render_software_d2d_perf_under_80ms` passed in `0.03s`).
+  - Source inspection of `wgpu-hal 27.0.1` confirmed DX12 `create_pipeline_cache` is a no-op stub (Windows `D3DSCache` already handles driver caching). Instead, `shadow_pipeline` and `tonearm_pipeline` are now lazily compiled only outside `Glass Sleeve` (and `ensure_sleeve_pipeline()` moved out of `t_bake`), dropping steady `Glass Sleeve` real-desktop `first_frame_ms` from `1,468 ms` to **`1,165–1,191 ms`** (`bake_ms` accurately reported at `1.04–1.12 ms`).
+- **Pure Refactor (`303f98e`)**: extracted `media_sync.rs` and `renderer/cover_swap.rs` ahead of features.
+
+### Fixed
+- **SMTC `State → CoverRgba` Event Ordering & Same-Hash Restore**: emits `SmtcEvent::State` before reading `Thumbnail()`/`CoverRgba`, preserves `last_smtc_cover` across same-hash track switches while a session stays active, and cancels in-flight `WinHTTP` fetches whenever a custom cover is applied.
+
 ## [0.5.1] - 2027-01-01
 
 ### Added

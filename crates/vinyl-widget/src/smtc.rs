@@ -73,6 +73,8 @@ pub enum SmtcEvent {
         size: u32,
         rgba: Vec<u8>,
         palette: VinylPalette,
+        raw_bytes: Option<Vec<u8>>,
+        smtc_hash: u64,
     },
     CoverHdUpgrade {
         size: u32,
@@ -93,6 +95,8 @@ pub enum SmtcCommand {
         ignored_sources: Vec<String>,
     },
     SetFetchHdCover(bool),
+    CancelHdFetch,
+    RetryHdFetch,
     #[allow(dead_code)]
     Shutdown,
 }
@@ -410,6 +414,9 @@ where
                     snap.title = props.Title().map(|v| v.to_string()).unwrap_or_default();
                     snap.artist = props.Artist().map(|v| v.to_string()).unwrap_or_default();
                     snap.album = props.AlbumTitle().map(|v| v.to_string()).unwrap_or_default();
+                    // Emit State BEFORE reading Thumbnail()/emitting CoverRgba so the UI updates
+                    // track identity and custom-cover lookup before the new cover arrives!
+                    on_event(SmtcEvent::State(snap.clone()));
 
                     let raw_bytes = props
                         .Thumbnail()
@@ -474,6 +481,8 @@ where
                                             size: out_size,
                                             rgba,
                                             palette,
+                                            raw_bytes: Some(bytes),
+                                            smtc_hash: hash,
                                         });
                                         if qualifies_for_hd(rw, rh, &snap.title) {
                                             let req = HdRequest {
@@ -506,9 +515,9 @@ where
                             }
                         }
                     }
+                } else {
+                    on_event(SmtcEvent::State(snap));
                 }
-
-                on_event(SmtcEvent::State(snap));
             };
 
             attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
@@ -549,6 +558,17 @@ where
                             }
                         }
                     }
+                    Ok(WorkerMsg::Cmd(SmtcCommand::CancelHdFetch)) => {
+                        hd_worker.cancel_in_flight();
+                    }
+                    Ok(WorkerMsg::Cmd(SmtcCommand::RetryHdFetch)) => {
+                        if hd_worker.is_enabled() {
+                            if let Some(mut req) = last_hd_req.clone() {
+                                req.immediate = true;
+                                hd_worker.enqueue(req);
+                            }
+                        }
+                    }
                     Ok(WorkerMsg::Cmd(SmtcCommand::Shutdown)) => break,
                     Ok(WorkerMsg::Cmd(cmd)) => {
                         if let Some(ref active) = sub {
@@ -570,7 +590,11 @@ where
                                     "seek",
                                     active.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join()),
                                 ),
-                                SmtcCommand::UpdatePolicy { .. } | SmtcCommand::SetFetchHdCover(_) | SmtcCommand::Shutdown => unreachable!(),
+                                SmtcCommand::UpdatePolicy { .. }
+                                | SmtcCommand::SetFetchHdCover(_)
+                                | SmtcCommand::CancelHdFetch
+                                | SmtcCommand::RetryHdFetch
+                                | SmtcCommand::Shutdown => unreachable!(),
                             };
                             let ms = tc.elapsed().as_secs_f64() * 1000.0;
                             match res {

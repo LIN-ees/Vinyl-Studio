@@ -281,6 +281,19 @@ impl WidgetApp {
             if !self.sleeve.is_animating() { self.sync_sleeve_window_rgn(false); }
             sleeve_busy = self.sleeve.is_animating();
         }
+        let hover_tgt = if self.drop_hover_valid { 1.0f32 } else { 0.0f32 };
+        let hover_busy = if (self.drop_hover_t - hover_tgt).abs() > 1e-4 {
+            let delta = dt / 0.150;
+            if self.drop_hover_t < hover_tgt {
+                self.drop_hover_t = (self.drop_hover_t + delta).min(hover_tgt);
+            } else {
+                self.drop_hover_t = (self.drop_hover_t - delta).max(hover_tgt);
+            }
+            (self.drop_hover_t - hover_tgt).abs() > 1e-4
+        } else {
+            self.drop_hover_t = hover_tgt;
+            false
+        };
         let crossfading = if let Some(ref mut r) = self.renderer {
             r.step_crossfade(dt);
             r.is_crossfading()
@@ -291,7 +304,7 @@ impl WidgetApp {
             self.cfg.plinth.has_plinth(),
         );
         self.draw_now();
-        let step = if crossfading || sleeve_busy {
+        let step = if crossfading || sleeve_busy || hover_busy {
             std::time::Duration::from_nanos(16_666_667)
         } else {
             desired_frame_interval(

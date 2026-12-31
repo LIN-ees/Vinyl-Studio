@@ -1825,3 +1825,184 @@ fn hd_cover_dhash_blocks_unrelated_flat_dark_minimalist_covers() {
         "low-structure shifted dark covers must be rejected: active={act} eff_h={eff_h} raw_h={raw_h} de={de_min:.3}"
     );
 }
+
+#[test]
+fn custom_cover_key_blacklist_and_preserves_parentheses() {
+    use crate::cover_custom::{custom_cover_key, is_placeholder_album, CustomCoverScope};
+
+    for ph in ["", "unknown album", "未知专辑", "single", "EP", "Unknown", "none", "null", "n/a", "various", "default"] {
+        assert!(is_placeholder_album(&ph.to_lowercase()), "expected placeholder: {ph:?}");
+    }
+    let (k_studio, s_studio) = custom_cover_key("周杰伦", "晚安", "Single").expect("studio key");
+    let (k_live, s_live) = custom_cover_key("周杰伦", "晚安 (Live)", "unknown").expect("live key");
+    assert_eq!(s_studio, CustomCoverScope::Track);
+    assert_eq!(s_live, CustomCoverScope::Track);
+    assert_ne!(k_studio, k_live, "Studio vs (Live) must never collide!");
+
+    let (ka1, sa1) = custom_cover_key("Jay / Guest", "Track A", "  Fantasy   World ").expect("album 1");
+    let (ka2, sa2) = custom_cover_key("Jay", "Track B", "fantasy world").expect("album 2");
+    assert_eq!(sa1, CustomCoverScope::Album);
+    assert_eq!(sa2, CustomCoverScope::Album);
+    assert_eq!(ka1, ka2, "same artist+album shares override key");
+    assert_eq!(custom_cover_key("Jay", "", ""), None);
+}
+
+#[test]
+fn custom_cover_exif_matte_512_and_atomic_save() {
+    use crate::cover_custom::{
+        composite_alpha_over_matte, delete_custom_cover, load_and_prepare_drop_image,
+        load_custom_cover, save_custom_cover_atomic,
+    };
+    use image::{Rgba, RgbaImage};
+
+    // Transparent 900x600 PNG -> center-crop 600x600 -> downscale 512x512, matte #12141A, save Q92 .jpg, reload, delete.
+    let tmp = std::env::temp_dir().join(format!("vinyl_custom_cov_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let src = tmp.join("alpha_src.png");
+    let mut im = RgbaImage::from_pixel(900, 600, Rgba([0, 0, 0, 0]));
+    for y in 220..380u32 {
+        for x in 370..530u32 {
+            im.put_pixel(x, y, Rgba([240, 120, 60, 255]));
+        }
+    }
+    im.save(&src).unwrap();
+
+    let (sz, rgba, jpg) = load_and_prepare_drop_image(&src).expect("prepare drop");
+    assert_eq!(sz, 512);
+    assert_eq!(rgba.len(), 512 * 512 * 4);
+    assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]));
+    // Corner pixel was transparent -> composited onto #12141A matte with alpha == 255.
+    assert_eq!(&rgba[0..4], &[18, 20, 26, 255]);
+
+    // Also test composite_alpha_over_matte on 50% alpha white.
+    let mut half = [255u8, 255, 255, 128];
+    composite_alpha_over_matte(&mut half);
+    assert_eq!(half[3], 255);
+    assert!(half[0] > 120 && half[0] < 160);
+
+    let key = 0x1234_5678_9ABC_DEF0u64;
+    let dst = save_custom_cover_atomic(&tmp, key, &jpg).expect("atomic save");
+    assert_eq!(dst.extension().and_then(|e| e.to_str()), Some("jpg"));
+    let (lsz, lrgba) = load_custom_cover(&tmp, key).expect("reload custom cover");
+    assert_eq!(lsz, 512);
+    assert_eq!(lrgba.len(), 512 * 512 * 4);
+    assert!(delete_custom_cover(&tmp, key));
+    assert!(load_custom_cover(&tmp, key).is_none());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_cover_limits_rejects_oversize_and_non_file() {
+    use crate::cover_custom::{
+        decode_bytes_safe_with_exif, is_supported_image_ext, load_and_prepare_drop_image,
+    };
+
+    assert!(is_supported_image_ext(std::path::Path::new("a.PNG")));
+    assert!(is_supported_image_ext(std::path::Path::new("a.jpg")));
+    assert!(is_supported_image_ext(std::path::Path::new("a.jpeg")));
+    assert!(is_supported_image_ext(std::path::Path::new("a.webp")));
+    assert!(is_supported_image_ext(std::path::Path::new("a.bmp")));
+    assert!(!is_supported_image_ext(std::path::Path::new("song.flac")));
+    assert!(!is_supported_image_ext(std::path::Path::new("notes.txt")));
+
+    let tmp = std::env::temp_dir().join(format!("vinyl_custom_lim_{}", std::process::id()));
+    let fake_dir = tmp.join("folder.png");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&fake_dir).unwrap();
+    assert!(load_and_prepare_drop_image(&fake_dir).is_err(), "directory named .png must be rejected");
+
+    // Huge-dimension BMP header (9000x9000 > MAX_IMAGE_DIM 8192) must be rejected without OOM.
+    let mut bmp = vec![0u8; 54];
+    bmp[0..2].copy_from_slice(b"BM");
+    bmp[2..6].copy_from_slice(&54u32.to_le_bytes());
+    bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+    bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+    bmp[18..22].copy_from_slice(&9000i32.to_le_bytes());
+    bmp[22..26].copy_from_slice(&9000i32.to_le_bytes());
+    bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+    bmp[28..30].copy_from_slice(&24u16.to_le_bytes());
+    assert!(decode_bytes_safe_with_exif(&bmp).is_err(), "9000x9000 header must be blocked by Limits");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_cover_uniforms_is_playing_hover_packing() {
+    use crate::renderer::Uniforms;
+
+    assert_eq!(std::mem::size_of::<Uniforms>(), 112, "Uniforms must remain strictly 112 bytes (zero growth!)");
+    for playing in [false, true] {
+        for hover in [0.0f32, 0.25, 0.5, 1.0] {
+            let packed = (if playing { 2.0 } else { 0.0 }) + hover;
+            let dec_playing = if packed >= 1.5 { 1.0 } else { 0.0 };
+            let dec_hover = (packed - 2.0 * dec_playing).clamp(0.0, 1.0);
+            assert_eq!(dec_playing > 0.5, playing, "playing mismatch for packed={packed}");
+            assert!((dec_hover - hover).abs() < 1e-6, "hover mismatch for packed={packed}");
+        }
+    }
+}
+
+#[test]
+fn custom_cover_generation_guard_and_batch_dedup() {
+    use crate::cover_custom::{CustomCoverJob, CustomCoverScope, CustomCoverWorker};
+    use image::{Rgb, RgbImage};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
+
+    let tmp = std::env::temp_dir().join(format!("vinyl_custom_gen_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let img_path = tmp.join("ok.png");
+    RgbImage::from_pixel(64, 64, Rgb([40, 120, 200])).save(&img_path).unwrap();
+
+    // Verify stale generation job is skipped and current generation succeeds.
+    std::env::set_var("VINYL_CUSTOM_COVERS_DIR", &tmp);
+    let gen = Arc::new(AtomicU64::new(0));
+    let (tx, rx) = mpsc::channel();
+    let worker = CustomCoverWorker::spawn(Arc::clone(&gen), move |res| {
+        let _ = tx.send(res);
+    });
+    // Enqueue gen 1 then immediately supersede with gen 2.
+    gen.store(2, Ordering::Release);
+    worker.enqueue(CustomCoverJob {
+        generation: 1,
+        key: 0xAAAA,
+        scope: CustomCoverScope::Track,
+        path: img_path.clone(),
+    });
+    worker.enqueue(CustomCoverJob {
+        generation: 2,
+        key: 0xBBBB,
+        scope: CustomCoverScope::Track,
+        path: img_path,
+    });
+    let res = rx.recv_timeout(Duration::from_secs(5)).expect("custom cover result");
+    assert_eq!(res.generation, 2);
+    assert_eq!(res.key, 0xBBBB);
+    assert!(rx.recv_timeout(Duration::from_millis(120)).is_err(), "stale gen 1 must not fire");
+    std::env::remove_var("VINYL_CUSTOM_COVERS_DIR");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn custom_cover_smtc_state_emits_before_cover_and_restores_same_hash() {
+    let smtc_src = include_str!("smtc.rs");
+    let state_pos = smtc_src
+        .find("on_event(SmtcEvent::State(snap.clone()))")
+        .expect("State(snap.clone()) must be emitted right after populating track props");
+    let cover_pos = smtc_src
+        .find("on_event(SmtcEvent::CoverRgba {")
+        .expect("CoverRgba emit site");
+    assert!(
+        state_pos < cover_pos,
+        "SmtcEvent::State must be emitted BEFORE SmtcEvent::CoverRgba to prevent stale track_changed wipes"
+    );
+
+    let sync_src = include_str!("media_sync.rs");
+    assert!(sync_src.contains("if !snap.has_session {\n                self.last_smtc_cover = None;\n            }")
+        || sync_src.contains("if !snap.has_session {\r\n                self.last_smtc_cover = None;\r\n            }"),
+        "last_smtc_cover must survive same-hash track switches while session stays active");
+    assert!(sync_src.contains("if !custom_applied && had_custom"),
+        "switching off a custom-covered track must immediately restore cached/in-memory cover");
+}
