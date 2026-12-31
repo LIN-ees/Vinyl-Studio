@@ -155,6 +155,8 @@ pub struct WidgetConfig {
     pub toggle_hotkey: Option<String>,
     #[serde(default)]
     pub sleeve_direction: SleeveDirection,
+    #[serde(default)]
+    pub fetch_hd_cover: bool,
     pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
     #[serde(flatten)]
@@ -178,6 +180,7 @@ impl Default for WidgetConfig {
             auto_hide_fullscreen: true,
             toggle_hotkey: None,
             sleeve_direction: SleeveDirection::Auto,
+            fetch_hd_cover: false,
             pinned_source: None,
             ignored_sources: Vec::new(),
             extra: serde_json::Map::new(),

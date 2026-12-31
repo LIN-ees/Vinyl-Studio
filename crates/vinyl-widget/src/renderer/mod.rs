@@ -404,7 +404,7 @@ impl VinylRenderer {
             (_, _, false) => def_v,
             _ => &self.cover_view,
         };
-        let prev_v = if self.sleeve_cf_active {
+        let prev_v = if self.sleeve_cf_active && self.sleeve_cf_view.is_some() {
             if self.using_external_cover { &self.cover_view } else { def_v }
         } else if self.prev_sleeve_was_default {
             def_v
@@ -498,6 +498,26 @@ impl VinylRenderer {
         self.set_cover_and_palette_ex(size, rgba, palette, true);
     }
 
+    fn replace_cover_textures(&mut self, size: u32, rgba: &[u8]) {
+        let sz = size.max(1);
+        if self.prev_cover_size == sz && self.prev_cover_tex.is_some() {
+            if let Some(ref prev_t) = self.prev_cover_tex {
+                upload_cover_mips(&self.queue, prev_t, sz, rgba);
+            }
+            if let (Some(pt), Some(pv)) = (self.prev_cover_tex.as_mut(), self.prev_cover_view.as_mut()) {
+                std::mem::swap(&mut self.cover_tex, pt);
+                std::mem::swap(&mut self.cover_view, pv);
+                std::mem::swap(&mut self.cover_size, &mut self.prev_cover_size);
+            }
+        } else {
+            let (new_tex, new_view) = create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
+            self.prev_cover_tex = Some(std::mem::replace(&mut self.cover_tex, new_tex));
+            self.prev_cover_view = Some(std::mem::replace(&mut self.cover_view, new_view));
+            self.prev_cover_size = std::mem::replace(&mut self.cover_size, sz);
+        }
+        self.bake_bg = make_bake_bg(&self.device, &self.bake_bgl, &self.uniform_buf, &self.sampler, &self.cover_view);
+    }
+
     pub fn set_cover_and_palette_ex(
         &mut self,
         size: u32,
@@ -515,27 +535,7 @@ impl VinylRenderer {
         let _ = self.crossfade.begin_transition(
             &self.device, &self.queue, &self.baked_albedo_tex, palette,
         );
-        let sz = size.max(1);
-        // Zero-copy handle swap between cover & prev_cover (works across ANY cover dimensions!).
-        if self.prev_cover_size == sz && self.prev_cover_tex.is_some() {
-            if let Some(ref prev_t) = self.prev_cover_tex {
-                upload_cover_mips(&self.queue, prev_t, sz, rgba);
-            }
-            if let (Some(pt), Some(pv)) = (self.prev_cover_tex.as_mut(), self.prev_cover_view.as_mut()) {
-                std::mem::swap(&mut self.cover_tex, pt);
-                std::mem::swap(&mut self.cover_view, pv);
-                std::mem::swap(&mut self.cover_size, &mut self.prev_cover_size);
-            }
-        } else {
-            let (new_tex, new_view) = create_cover_texture_and_upload(&self.device, &self.queue, sz, rgba);
-            let old_tex = std::mem::replace(&mut self.cover_tex, new_tex);
-            let old_view = std::mem::replace(&mut self.cover_view, new_view);
-            let old_sz = std::mem::replace(&mut self.cover_size, sz);
-            self.prev_cover_tex = Some(old_tex);
-            self.prev_cover_view = Some(old_view);
-            self.prev_cover_size = old_sz;
-        }
-        self.bake_bg = make_bake_bg(&self.device, &self.bake_bgl, &self.uniform_buf, &self.sampler, &self.cover_view);
+        self.replace_cover_textures(size, rgba);
         self.rebuild_disc_bgs();
         self.rebuild_sleeve_bg();
         self.apply_palette_uniforms(palette, 1.0);
@@ -544,9 +544,22 @@ impl VinylRenderer {
         self.apply_palette_uniforms(start_pal, self.crossfade.current_t());
     }
 
+    /// In-place HD cover upgrade (`v0.5.1`): preserves SMTC palette (zero HUD jump / zero re-bake).
+    pub fn upgrade_cover_in_place(&mut self, size: u32, rgba: &[u8]) {
+        self.sleeve_cf_tex = None;
+        self.sleeve_cf_view = None;
+        self.prev_sleeve_was_default = false;
+        self.using_external_cover = true;
+        self.sleeve_cf_active = true;
+        self.sleeve_cf_t = 0.0;
+        self.replace_cover_textures(size, rgba);
+        self.rebuild_disc_bgs();
+        self.rebuild_sleeve_bg();
+    }
+
     pub fn step_crossfade(&mut self, dt: f32) {
         if self.sleeve_cf_active {
-            self.sleeve_cf_t = (self.sleeve_cf_t + dt / 0.200).clamp(0.0, 1.0);
+            self.sleeve_cf_t = (self.sleeve_cf_t + dt / 0.350).clamp(0.0, 1.0);
             if self.sleeve_cf_t >= 1.0 {
                 self.sleeve_cf_active = false;
             }
@@ -636,8 +649,8 @@ impl VinylRenderer {
         self.uniforms.tilt_x = tilt_x;
         self.uniforms.tilt_y = tilt_y;
         self.uniforms.is_playing = if is_playing { 1.0 } else { 0.0 };
-        self.uniforms.base_tint[3] = if self.sleeve_cf_active {
-            self.sleeve_cf_t
+        self.uniforms.base_tint[3] = if is_sleeve && self.sleeve_cf_active {
+            -(1.0 + self.sleeve_cf_t)
         } else {
             self.crossfade.current_t()
         };

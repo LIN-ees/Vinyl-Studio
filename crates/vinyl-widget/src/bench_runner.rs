@@ -76,6 +76,7 @@ pub struct CliOpts {
     pub sleeve_flipped: bool,
     pub sleeve_phase: Option<String>,
     pub preview_cover: Option<PathBuf>,
+    pub hd_cover_probe: Option<(String, String, String, PathBuf, PathBuf)>,
 }
 
 pub fn parse_cli() -> CliOpts {
@@ -105,6 +106,7 @@ pub fn parse_cli() -> CliOpts {
         sleeve_flipped: false,
         sleeve_phase: None,
         preview_cover: None,
+        hd_cover_probe: None,
     };
     let mut it = env::args().skip(1);
     while let Some(a) = it.next() {
@@ -147,6 +149,13 @@ pub fn parse_cli() -> CliOpts {
             "--sleeve-flipped" => opts.sleeve_flipped = true,
             "--sleeve-phase" => opts.sleeve_phase = it.next(),
             "--preview-cover" => opts.preview_cover = it.next().map(PathBuf::from),
+            "--hd-cover-probe" => {
+                if let (Some(t), Some(a), Some(al), Some(th), Some(out)) =
+                    (it.next(), it.next(), it.next(), it.next(), it.next())
+                {
+                    opts.hd_cover_probe = Some((t, a, al, PathBuf::from(th), PathBuf::from(out)));
+                }
+            }
             "--plinth" => {
                 opts.bench_plinth = match it.next().as_deref() {
                     Some("none") => Some(PlinthKind::None),
@@ -381,7 +390,7 @@ pub fn run_render_audit(dir: &PathBuf, default_cover: &(u32, Vec<u8>), default_s
 pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
     use std::sync::mpsc;
     let (tx, rx) = mpsc::channel::<SmtcEvent>();
-    let handle = spawn_smtc_thread(None, Vec::new(), dump_cover, move |ev| {
+    let handle = spawn_smtc_thread(None, Vec::new(), false, dump_cover, move |ev| {
         let _ = tx.send(ev);
     });
     let t0 = Instant::now();
@@ -411,6 +420,7 @@ pub fn run_smtc_live_test(dump_cover: Option<PathBuf>) {
                     saw_cover = true;
                 }
                 SmtcEvent::CoverFallbackDefault => emit("COVER_FALLBACK_DEFAULT"),
+                SmtcEvent::CoverHdUpgrade { .. } => {}
                 SmtcEvent::SessionsList(list) => emit(&format!("SMTC_SESSIONS count={}", list.len())),
             }
         }

@@ -32,7 +32,7 @@ use crate::win32_shell::{
     CMD_PLINTH_ALUMINUM, CMD_PLINTH_NONE, CMD_PLINTH_SLEEVE, CMD_PLINTH_SPACE_GRAY,
     CMD_PLINTH_WALNUT, CMD_PREV, CMD_QUIT, CMD_SIZE_200, CMD_SIZE_260, CMD_SIZE_360, CMD_SPEED_12,
     CMD_SPEED_33, CMD_SPEED_6, CMD_TOGGLE_AUTOSTART, CMD_TOGGLE_AUTO_HIDE_FS,
-    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
+    CMD_TOGGLE_DYNAMIC_ACCENT, CMD_TOGGLE_FETCH_HD_COVER, CMD_TOGGLE_HOVER_HUD, CMD_TOGGLE_LOCK, CMD_TOGGLE_TOPMOST,
     CMD_TOGGLE_VISIBILITY,
 };
 use crate::WidgetApp;
@@ -217,6 +217,7 @@ impl WidgetApp {
             autostart: !self.cli.bench_mode && autostart::is_enabled(),
             show_hover_hud: self.cfg.show_hover_hud,
             hud_dynamic_accent: self.cfg.hud_dynamic_accent,
+            fetch_hd_cover: self.cfg.fetch_hd_cover,
             active_app_id: self.smtc_state.app_id.clone(),
             pinned_source: self.cfg.pinned_source.clone(),
             ignored_sources: self.cfg.ignored_sources.clone(),
@@ -551,6 +552,13 @@ impl WidgetApp {
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
+            }
+            CMD_TOGGLE_FETCH_HD_COVER => {
+                self.cfg.fetch_hd_cover = !self.cfg.fetch_hd_cover;
+                self.cfg.save();
+                if let Some(ref smtc) = self.smtc {
+                    smtc.send(SmtcCommand::SetFetchHdCover(self.cfg.fetch_hd_cover));
+                }
             }
             CMD_TOGGLE_AUTOSTART => {
                 let next = !autostart::is_enabled();

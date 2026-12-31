@@ -5,6 +5,8 @@ mod app_focus;
 mod autostart;
 mod bench_runner;
 mod config;
+mod cover_hd;
+mod cover_http;
 mod drag;
 mod fullscreen_guard;
 mod hotkey;
@@ -345,6 +347,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             Some(spawn_smtc_thread(
                 self.cfg.pinned_source.clone(),
                 self.cfg.ignored_sources.clone(),
+                self.cfg.fetch_hd_cover,
                 self.cli.dump_smtc_cover.clone(),
                 move |ev| {
                     let _ = p.send_event(WidgetEvent::Smtc(ev));
@@ -450,6 +453,19 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 let hud_data = self.build_hud_data();
                 let ts = self.smtc_state.timeline_updated_ms;
                 if let Some(ref mut h) = self.hud { h.update_data_if_visible(hud_data, ts); }
+            }
+            WidgetEvent::Smtc(SmtcEvent::CoverHdUpgrade { size, rgba }) => {
+                self.last_step = Instant::now();
+                self.next_frame = self.last_step;
+                if self.cfg.plinth.is_sleeve() && self.pending_swap.is_some() {
+                    if let Some((ref mut cov, _, ref mut is_def)) = self.pending_swap {
+                        *cov = Some((size, rgba));
+                        *is_def = false;
+                    }
+                } else {
+                    if let Some(ref mut r) = self.renderer { r.upgrade_cover_in_place(size, &rgba); }
+                    if self.currently_visible { self.draw_now(); }
+                }
             }
             WidgetEvent::Smtc(SmtcEvent::CoverFallbackDefault) => {
                 self.last_step = Instant::now();
@@ -677,6 +693,11 @@ fn main() {
 
     if let Some(ref dir) = cli.render_audit_dir {
         run_render_audit(dir, &default_cover, &default_sleeve);
+        return;
+    }
+    if let Some(ref args) = cli.hd_cover_probe {
+        let code = cover_hd::probe_hd_cover_sync(&args.0, &args.1, &args.2, &args.3, &args.4);
+        if code != 0 { std::process::exit(code); }
         return;
     }
     if cli.smtc_live_test {

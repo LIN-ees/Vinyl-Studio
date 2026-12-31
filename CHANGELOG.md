@@ -3,6 +3,20 @@
 All notable user-facing changes to **Vinyl Studio** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2027-01-01
+
+### Added
+- **Opt-In Dynamic-WinHTTP HD Artwork Fetching (`Media Source → Fetch HD Artwork (Online)`, config `"fetch_hd_cover": false`)**:
+  - Zero new Cargo crates and zero `winhttp.lib` static link — loads `winhttp.dll` strictly on demand from System32 (`LOAD_LIBRARY_SEARCH_SYSTEM32`) so default-off launches keep **`0` network DLLs** and unchanged `0.0%` idle CPU/GPU (`+0.50 MB` Priv WS / `+0.00 MB` Shared VRAM).
+  - Security & privacy guardrails: `WINHTTP_OPTION_REDIRECT_POLICY_NEVER`, HTTPS-only port `443` host allowlist (`itunes.apple.com` / `*.mzstatic.com`), `User-Agent: VinylStudio/0.5.1`, `60s` silent backoff on `429`/`403`, response byte caps (`256 KiB` JSON/thumb, `2 MiB` HD), and square aspect filter (`0.8 <= w/h <= 1.25`) blocking 16:9 browser video thumbnails.
+  - Empirically tuned storefront routing (`Kana → JP`, `Hangul → US`, `CJK → TW` with `US` fallback, default `US`), title/artist cleaning, `450 ms` debounce with `AtomicU64` cancellation (bypassed when toggled on), two-stage `100×100` `64-bit dHash` (`≤ 14/64`, flat-tolerant) + `OKLab` mean color (`ΔE ≤ 0.14`) gate, and raw `600×600` JPEG atomic disk LRU cache (`64` files / `16 MiB`, mtime-touched on hit, corrupt auto-delete) + `(hash, norm_title)` negative session cache (`128` cap).
+  - Seamless in-place `350 ms` linear-light `tex_cover` upgrade preserving the original SMTC palette (zero HUD accent jump, zero `bake_static()` re-bake) and closing the `t >= 440 ms` swap race. `vinyl-studio-host` preserves `"fetch_hd_cover"` across Studio syncs.
+  - Added `8` focused offline & GPU regression tests (`76+1(HKCU)+1(ignored)+8+12` tests, `0 warnings`).
+
+### Fixed
+- **P1 Disc Center-Label Flash-Back on Track-Switch HD Upgrade**: encoded sleeve-only cover dissolve progress in negative `base_tint.w` (`[-2.0, -1.0]`, zero `Uniforms` growth) so `disc.wgsl` never samples stale `tex_prev_albedo` during an in-place HD upgrade while `sleeve.wgsl` still smoothly dissolves `prev_cover → cover` over `350 ms`.
+- **Flat/Blank Cover `dHash` Guard**: `verify_cover_match` now rejects featureless covers (`active_bits < 8`) and enforces strict `raw_h <= 6 && oklab_de <= 0.04` for low-structure minimalist covers (`8 <= active_bits < 20`), preventing unrelated dark/blank covers from cross-matching.
+
 ## [0.5.0] - 2026-12-30
 
 ### Added

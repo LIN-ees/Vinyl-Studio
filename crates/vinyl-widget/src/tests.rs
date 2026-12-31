@@ -334,6 +334,7 @@ fn config_atomic_save_and_load_roundtrip() {
         pinned_source: Some("cloudmusic.exe".to_string()),
         ignored_sources: vec!["msedge.exe".to_string()],
         sleeve_direction: Default::default(),
+        fetch_hd_cover: false,
         extra: serde_json::Map::new(),
     };
     cfg.save_to(&p).unwrap();
@@ -1520,4 +1521,299 @@ fn sleeve_cross_resolution_135_to_512_crossfade_headless() {
     r.step_crossfade(0.25);
     assert!(!r.is_crossfading());
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn hd_cover_url_allowlist_blocks_http_port_userinfo_and_suffix_spoof() {
+    use crate::cover_hd::parse_allowed_https_url;
+    assert_eq!(
+        parse_allowed_https_url("https://itunes.apple.com/search?term=test"),
+        Some(("itunes.apple.com".to_string(), "/search?term=test".to_string()))
+    );
+    assert_eq!(
+        parse_allowed_https_url("https://is1-ssl.mzstatic.com:443/image/thumb/a/600x600bb.jpg"),
+        Some(("is1-ssl.mzstatic.com".to_string(), "/image/thumb/a/600x600bb.jpg".to_string()))
+    );
+    // Reject HTTP, non-443 ports, userinfo, suffix spoofing, bare mzstatic.com, IP literals, dot-dot
+    for bad in [
+        "http://itunes.apple.com/search?term=a",
+        "https://itunes.apple.com:8443/search?term=a",
+        "https://user:pass@itunes.apple.com/search",
+        "https://mzstatic.com.evil.com/img.jpg",
+        "https://evilmzstatic.com/img.jpg",
+        "https://mzstatic.com/img.jpg",
+        "https://127.0.0.1/img.jpg",
+        "https://is1..mzstatic.com/img.jpg",
+        "https://itunes.apple.com@evil.com/x",
+    ] {
+        assert_eq!(parse_allowed_https_url(bad), None, "expected reject for {bad}");
+    }
+}
+
+#[test]
+fn hd_cover_script_country_routing_and_query_sanitizer() {
+    use crate::cover_hd::{clean_query_title, primary_artist, route_itunes_country};
+    assert_eq!(route_itunes_country("夜曲", "周杰伦", "十一月的萧邦"), "TW");
+    assert_eq!(route_itunes_country("Lemon", "米津玄師", "BOOTLEG"), "TW");
+    assert_eq!(route_itunes_country("夜に駆ける", "YOASOBI", ""), "JP");
+    assert_eq!(route_itunes_country("아이유", "IU", ""), "US");
+    assert_eq!(route_itunes_country("Get Lucky", "Daft Punk", "RAM"), "US");
+
+    assert_eq!(clean_query_title("夜曲 (Live)"), "夜曲");
+    assert_eq!(clean_query_title("晴天（伴奏） [电影插曲]"), "晴天");
+    assert_eq!(clean_query_title("Midnight City feat. Someone"), "Midnight City");
+    assert_eq!(clean_query_title("(OnlyParens)"), "(OnlyParens)");
+
+    assert_eq!(primary_artist("周杰伦 / 费玉清"), "周杰伦");
+    assert_eq!(primary_artist("Daft Punk, Pharrell Williams"), "Daft Punk");
+    assert_eq!(primary_artist("Aimer feat. One"), "Aimer");
+}
+
+#[test]
+fn hd_cover_aspect_and_size_filter_blocks_16x9_videos_and_hd_sources() {
+    use crate::cover_hd::qualifies_for_hd;
+    assert!(qualifies_for_hd(135, 135, "夜曲"));
+    assert!(qualifies_for_hd(200, 180, "Track"));
+    assert!(!qualifies_for_hd(320, 180, "Bilibili Video")); // 16:9 privacy guard
+    assert!(!qualifies_for_hd(180, 320, "Vertical Clip"));
+    assert!(!qualifies_for_hd(300, 300, "Spotify HD"));     // already >= 256
+    assert!(!qualifies_for_hd(640, 640, "Apple Music"));
+    assert!(!qualifies_for_hd(135, 135, "   "));            // empty title
+}
+
+#[test]
+fn hd_cover_dhash_and_oklab_accepts_compressed_dark_portrait_and_rejects_mismatch_or_recolor() {
+    use crate::cover_hd::{verify_cover_match, CoverFingerprint};
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    // Synthesize a dark atmospheric portrait-like gradient with subtle face oval
+    let make_portrait = |tint: (i32, i32, i32)| -> DynamicImage {
+        let mut im = RgbImage::new(256, 256);
+        for y in 0..256u32 {
+            for x in 0..256u32 {
+                let fx = x as f32 / 255.0;
+                let fy = y as f32 / 255.0;
+                let dx = (fx - 0.52) / 0.20;
+                let dy = (fy - 0.44) / 0.27;
+                let face = (-(dx * dx + dy * dy) * 2.2).exp();
+                let r = (18.0 + 18.0 * fy + 85.0 * face + tint.0 as f32).clamp(0.0, 255.0) as u8;
+                let g = (20.0 + 14.0 * fy + 68.0 * face + tint.1 as f32).clamp(0.0, 255.0) as u8;
+                let b = (28.0 + 16.0 * (1.0 - fy) + 58.0 * face + tint.2 as f32).clamp(0.0, 255.0) as u8;
+                im.put_pixel(x, y, Rgb([r, g, b]));
+            }
+        }
+        DynamicImage::ImageRgb8(im)
+    };
+    let hd = make_portrait((0, 0, 0));
+    let small = hd.resize_exact(135, 135, image::imageops::FilterType::Lanczos3);
+    let mut jpg_buf = Vec::new();
+    small.write_to(&mut Cursor::new(&mut jpg_buf), ImageFormat::Jpeg).unwrap();
+    let smtc = image::load_from_memory(&jpg_buf).unwrap();
+
+    let (ok_same, eh, _rh, de) = verify_cover_match(
+        &CoverFingerprint::from_image(&smtc),
+        &CoverFingerprint::from_image(&hd),
+    );
+    assert!(ok_same, "compressed dark portrait rejected: eff_h={eh} de={de:.3}");
+
+    // Recolored duplicate (identical structure, shifted red/blue hue) must fail OKLab ΔE gate
+    let recolored = make_portrait((110, -10, -25));
+    let (ok_recol, _eh2, _rh2, de2) = verify_cover_match(
+        &CoverFingerprint::from_image(&smtc),
+        &CoverFingerprint::from_image(&recolored),
+    );
+    assert!(!ok_recol && de2 > 0.14, "recolored duplicate should fail OKLab gate: de={de2:.3}");
+
+    // Opposite diagonal gradient must fail dHash
+    let mut opp = RgbImage::new(256, 256);
+    for y in 0..256u32 {
+        for x in 0..256u32 {
+            let v = ((255 - x) + (255 - y)) / 2;
+            opp.put_pixel(x, y, Rgb([v as u8, (v / 2) as u8, (255 - v) as u8]));
+        }
+    }
+    let (ok_diff, eh3, _rh3, _de3) = verify_cover_match(
+        &CoverFingerprint::from_image(&smtc),
+        &CoverFingerprint::from_image(&DynamicImage::ImageRgb8(opp)),
+    );
+    assert!(!ok_diff, "unrelated image passed verify_cover_match: eff_h={eh3}");
+}
+
+#[test]
+fn hd_cover_disk_cache_atomic_lru_eviction_and_corrupt_auto_heal() {
+    use crate::cover_hd::{evict_cache_lru, read_cached_hd_jpeg, write_cached_hd_jpeg, NegativeCache};
+    use image::{DynamicImage, ImageFormat, Rgb, RgbImage};
+    use std::io::Cursor;
+
+    let make_jpg = |val: u8| -> Vec<u8> {
+        let im = RgbImage::from_pixel(320, 320, Rgb([val, val / 2, 255 - val]));
+        let mut buf = Vec::new();
+        DynamicImage::ImageRgb8(im).write_to(&mut Cursor::new(&mut buf), ImageFormat::Jpeg).unwrap();
+        buf
+    };
+    let dir = std::env::temp_dir().join(format!("vinyl_hd_cache_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    write_cached_hd_jpeg(&dir, 0x1111, &make_jpg(40)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    write_cached_hd_jpeg(&dir, 0x2222, &make_jpg(120)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    // Touch 0x1111 via read hit so TRUE LRU evicts 0x2222 (older mtime), NOT 0x1111!
+    assert!(read_cached_hd_jpeg(&dir, 0x1111).is_some());
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    write_cached_hd_jpeg(&dir, 0x3333, &make_jpg(200)).unwrap();
+
+    evict_cache_lru(&dir, 2, 16 * 1024 * 1024);
+    assert!(dir.join("0000000000001111.jpg").exists(), "LRU evicted hot entry 0x1111");
+    assert!(!dir.join("0000000000002222.jpg").exists(), "LRU failed to evict oldest 0x2222");
+    assert!(dir.join("0000000000003333.jpg").exists());
+
+    // Corrupt file must auto-delete and return None
+    let bad_path = dir.join("0000000000004444.jpg");
+    std::fs::write(&bad_path, b"not a jpeg").unwrap();
+    assert!(read_cached_hd_jpeg(&dir, 0x4444).is_none());
+    assert!(!bad_path.exists(), "corrupt cache entry was not deleted");
+
+    // Negative cache key is (hash, norm_title) so one title miss never poisons another title
+    let mut neg = NegativeCache::default();
+    neg.insert(0x9999, "weird live title".to_string());
+    assert!(neg.contains(0x9999, "weird live title"));
+    assert!(!neg.contains(0x9999, "normal album title"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hd_cover_config_default_false_and_in_place_gpu_upgrade_preserves_palette_without_rebake() {
+    use crate::palette::VinylPalette;
+    use crate::renderer::VinylRenderer;
+    use crate::sleeve::SleeveState;
+    assert!(!WidgetConfig::default().fetch_hd_cover, "fetch_hd_cover must default to false");
+    let cfg: WidgetConfig = serde_json::from_str(r#"{"finish":"pearl","plinth":"sleeve"}"#).unwrap();
+    assert!(!cfg.fetch_hd_cover);
+
+    let cov135 = vec![90u8; 135 * 135 * 4];
+    let cov512 = vec![200u8; 512 * 512 * 4];
+    let pal = VinylPalette {
+        base_tint: [0.22, 0.34, 0.56],
+        swirl_accent: [0.78, 0.42, 0.24],
+        rim_highlight: [0.92, 0.86, 0.78],
+    };
+    let mut r = VinylRenderer::new_headless(FinishKind::Pearl, 135, &cov135, pal);
+    let mut st = SleeveState::default();
+    st.set_cli_pose("paused");
+    r.set_sleeve_state(st.render_state(false));
+    let before_cf_alloc = r.crossfade_allocated();
+
+    // In-place HD upgrade must NOT allocate prev_albedo or disturb palette!
+    r.upgrade_cover_in_place(512, &cov512);
+    assert_eq!(r.crossfade_allocated(), before_cf_alloc, "upgrade_cover_in_place must not allocate prev_albedo");
+    assert!(r.is_crossfading(), "expected smooth 350ms sleeve dissolve");
+    r.step_crossfade(0.40);
+    assert!(!r.is_crossfading());
+}
+
+#[test]
+fn hd_cover_in_place_upgrade_never_flashes_prev_albedo_on_disc_center_label() {
+    use crate::palette::VinylPalette;
+    use crate::renderer::VinylRenderer;
+    use crate::sleeve::SleeveState;
+
+    let make_cov = |sz: u32, r: u8, g: u8, b: u8| -> Vec<u8> {
+        let mut out = vec![0u8; (sz * sz * 4) as usize];
+        for px in out.chunks_exact_mut(4) {
+            px[0] = r;
+            px[1] = g;
+            px[2] = b;
+            px[3] = 255;
+        }
+        out
+    };
+    // Track A = bright red (220,30,30), Track B = teal (20,190,175), Track B HD = teal (20,195,180).
+    let cov_a = make_cov(135, 220, 30, 30);
+    let cov_b = make_cov(135, 20, 190, 175);
+    let cov_b_hd = make_cov(512, 20, 195, 180);
+    let pal_a = VinylPalette {
+        base_tint: [0.60, 0.12, 0.12],
+        swirl_accent: [0.88, 0.22, 0.18],
+        rim_highlight: [0.98, 0.72, 0.68],
+    };
+    let pal_b = VinylPalette {
+        base_tint: [0.08, 0.42, 0.40],
+        swirl_accent: [0.16, 0.76, 0.70],
+        rim_highlight: [0.68, 0.96, 0.92],
+    };
+    let mut r = VinylRenderer::new_headless(FinishKind::Liquid, 135, &cov_a, pal_a);
+    let mut st = SleeveState::default();
+    st.set_cli_pose("floating");
+    r.set_sleeve_state(st.render_state(false));
+    // Switch A -> B so `tex_prev_albedo` holds Track A (bright red!), then finish transition.
+    r.set_cover_and_palette(135, &cov_b, pal_b);
+    r.step_crossfade(0.50);
+    assert!(!r.is_crossfading());
+
+    // Trigger in-place HD upgrade (sets `sleeve_cf_active = true, sleeve_cf_t = 0.0`).
+    r.upgrade_cover_in_place(512, &cov_b_hd);
+    assert!(r.is_crossfading());
+
+    let tmp_dir = std::env::temp_dir().join(format!("vinyl_p1_flash_test_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let out_png = tmp_dir.join("floating_upgrade_t0.png");
+    let _ = r.render_audit_png(FinishKind::Liquid, PlinthKind::Sleeve, 0.0, 0.0, 0.0, &out_png);
+    let img = image::open(&out_png).expect("read audit png").to_rgba8();
+    let (w, h) = img.dimensions();
+    // Floating disc sits centered directly over the sleeve center (`x = 130/500 * w`, `y = h/2`).
+    let cx = ((130.0 / 500.0) * w as f32).round() as u32;
+    let cy = h / 2;
+    let sample_lbl = img.get_pixel(cx + 22, cy).0; // inside center label (outside hollow hole)
+    let sample_groove = img.get_pixel(cx + 120, cy).0; // inside outer Liquid groove zone
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    assert!(
+        sample_lbl[1] > sample_lbl[0].saturating_add(40),
+        "center label flashed back to red prev_albedo: rgba={sample_lbl:?}"
+    );
+    assert!(
+        sample_groove[1] > sample_groove[0].saturating_add(10),
+        "outer Liquid groove flashed back to red prev_albedo: rgba={sample_groove:?}"
+    );
+}
+
+#[test]
+fn hd_cover_dhash_blocks_unrelated_flat_dark_minimalist_covers() {
+    use crate::cover_hd::{verify_cover_match, CoverFingerprint};
+    use image::{DynamicImage, Rgb, RgbImage};
+
+    // 1. Featureless solid dark-gray covers (`active_bits == 0 < 8`) must be rejected.
+    let s1 = DynamicImage::ImageRgb8(RgbImage::from_pixel(135, 135, Rgb([16, 16, 18])));
+    let s2 = DynamicImage::ImageRgb8(RgbImage::from_pixel(135, 135, Rgb([24, 24, 26])));
+    let (ok_solid, _, _, de_solid) = verify_cover_match(
+        &CoverFingerprint::from_image(&s1),
+        &CoverFingerprint::from_image(&s2),
+    );
+    assert!(!ok_solid, "unrelated solid dark covers must be rejected (de={de_solid:.3})");
+
+    // 2. Low-structure minimalist covers (`8 <= active_bits < 20`) with subtle tone shift (de > 0.04) must be rejected.
+    let make_min = |bg: [u8; 3], bar: [u8; 3]| -> DynamicImage {
+        let mut im = RgbImage::from_pixel(135, 135, Rgb(bg));
+        for y in 52..82u32 {
+            for x in 55..80u32 {
+                im.put_pixel(x, y, Rgb(bar));
+            }
+        }
+        DynamicImage::ImageRgb8(im)
+    };
+    let m1 = make_min([20, 20, 24], [52, 54, 62]);
+    let m2 = make_min([40, 38, 44], [74, 72, 80]);
+    let f1 = CoverFingerprint::from_image(&m1);
+    let f2 = CoverFingerprint::from_image(&m2);
+    let act = (f1.active_mask | f2.active_mask).count_ones();
+    let (ok_min, eff_h, raw_h, de_min) = verify_cover_match(&f1, &f2);
+    assert!((8..20).contains(&act), "expected low active_bits in 8..20, got {act}");
+    assert!(
+        !ok_min,
+        "low-structure shifted dark covers must be rejected: active={act} eff_h={eff_h} raw_h={raw_h} de={de_min:.3}"
+    );
 }

@@ -89,6 +89,7 @@ pub const CMD_SRC_AUTO: usize = 600;
 pub const CMD_SRC_BLOCK_BROWSERS: usize = 601;
 pub const CMD_SRC_IGNORE_CURRENT: usize = 602;
 pub const CMD_SRC_CLEAR_BLOCKED: usize = 603;
+pub const CMD_TOGGLE_FETCH_HD_COVER: usize = 604;
 pub const CMD_SRC_PIN_BASE: usize = 620;
 pub const CMD_SRC_PIN_MAX: usize = 640;
 pub const CMD_SRC_UNBLOCK_BASE: usize = 650;
@@ -132,6 +133,7 @@ pub struct MenuState {
     pub autostart: bool,
     pub show_hover_hud: bool,
     pub hud_dynamic_accent: bool,
+    pub fetch_hd_cover: bool,
     pub active_app_id: String,
     pub pinned_source: Option<String>,
     pub ignored_sources: Vec<String>,
@@ -339,6 +341,9 @@ unsafe fn append_media_source_menu(parent: windows::Win32::UI::WindowsAndMessagi
             let _ = AppendMenuW(sub, MF_POPUP, blk.0 as usize, w!("Blocked Sources"));
         }
     }
+    let _ = AppendMenuW(sub, MF_SEPARATOR, 0, None);
+    let hd_flag = if st.fetch_hd_cover { MF_CHECKED } else { MF_UNCHECKED };
+    let _ = AppendMenuW(sub, MF_STRING | hd_flag, CMD_TOGGLE_FETCH_HD_COVER, w!("Fetch HD Artwork (Online)"));
     let _ = AppendMenuW(parent, MF_POPUP, sub.0 as usize, w!("Media Source"));
 }
 
@@ -364,6 +369,7 @@ pub fn show_context_menu(hwnd: HWND) {
             autostart: false,
             show_hover_hud: true,
             hud_dynamic_accent: true,
+            fetch_hd_cover: false,
             active_app_id: String::new(),
             pinned_source: None,
             ignored_sources: Vec::new(),

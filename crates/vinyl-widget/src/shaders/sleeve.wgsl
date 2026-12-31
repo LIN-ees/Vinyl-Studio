@@ -141,7 +141,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let disc_on_top = u.has_plinth > 0.0;
   let is_light = abs(u.has_plinth) > 1.5;
   let disc_cx = u.swirl_accent.w;
-  let cf_t = u.base_tint.w;
+  // Negative `base_tint.w` in [-2.0, -1.0] encodes sleeve-only cover dissolve progress [0.0, 1.0].
+  let cf_t = select(u.base_tint.w, -u.base_tint.w - 1.0, u.base_tint.w < 0.0);
   let dx_dip = abs(disc_cx - sleeve_cx) * 130.0;
 
   let local_p = p - vec2<f32>(sleeve_cx, 0.0);

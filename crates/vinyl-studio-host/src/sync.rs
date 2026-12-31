@@ -252,6 +252,7 @@ mod tests {
   "plinth": "none",
   "speed_preset": "ambient",
   "always_on_top": true,
+  "fetch_hd_cover": true,
   "ignored_sources": ["msedge.exe"],
   "future_flag": { "nested": 42 }
 }"#;
@@ -272,6 +273,7 @@ mod tests {
         assert_eq!(parsed["y"], 240);
         assert_eq!(parsed["size_logical"], 280);
         assert_eq!(parsed["always_on_top"], true);
+        assert_eq!(parsed["fetch_hd_cover"], true);
         assert_eq!(parsed["ignored_sources"][0], "msedge.exe");
         assert_eq!(parsed["future_flag"]["nested"], 42);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());

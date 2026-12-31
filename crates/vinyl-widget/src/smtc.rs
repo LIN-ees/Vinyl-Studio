@@ -21,6 +21,7 @@ use windows::Media::Control::{
 use windows::Storage::Streams::DataReader;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 
+use crate::cover_hd::{qualifies_for_hd, CoverFingerprint, HdCoverWorker, HdRequest};
 use crate::media_source::{friendly_source_name, pick_best_session_index, SessionSummary};
 use crate::palette::{extract_vinyl_palette, VinylPalette};
 use crate::physics::compute_smtc_progress;
@@ -34,6 +35,7 @@ pub struct SmtcSnapshot {
     pub app_id: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub is_playing: bool,
     pub can_toggle: bool,
     pub can_next: bool,
@@ -51,6 +53,7 @@ impl Default for SmtcSnapshot {
             app_id: String::new(),
             title: String::new(),
             artist: String::new(),
+            album: String::new(),
             is_playing: false,
             can_toggle: true,
             can_next: false,
@@ -71,6 +74,10 @@ pub enum SmtcEvent {
         rgba: Vec<u8>,
         palette: VinylPalette,
     },
+    CoverHdUpgrade {
+        size: u32,
+        rgba: Vec<u8>,
+    },
     CoverFallbackDefault,
     SessionsList(Vec<SessionSummary>),
 }
@@ -85,6 +92,7 @@ pub enum SmtcCommand {
         pinned_source: Option<String>,
         ignored_sources: Vec<String>,
     },
+    SetFetchHdCover(bool),
     #[allow(dead_code)]
     Shutdown,
 }
@@ -234,6 +242,7 @@ impl SessionSub {
 pub fn spawn_smtc_thread<F>(
     mut pinned_source: Option<String>,
     mut ignored_sources: Vec<String>,
+    initial_fetch_hd: bool,
     dump_cover_path: Option<PathBuf>,
     on_event: F,
 ) -> SmtcHandle
@@ -242,6 +251,8 @@ where
 {
     let (tx, rx): (Sender<WorkerMsg>, Receiver<WorkerMsg>) = mpsc::channel();
     let tx_mgr = tx.clone();
+    let on_event = std::sync::Arc::new(on_event);
+    let on_hd = std::sync::Arc::clone(&on_event);
 
     thread::Builder::new()
         .name("vinyl-smtc".into())
@@ -276,6 +287,10 @@ where
             let mut pending_none_deadline: Option<Instant> = None;
             let mut dumped_once = false;
             let mut is_fallback = true;
+            let mut hd_worker = HdCoverWorker::new(initial_fetch_hd, move |size, rgba| {
+                on_hd(SmtcEvent::CoverHdUpgrade { size, rgba });
+            });
+            let mut last_hd_req: Option<HdRequest> = None;
 
             let attach = |mgr: &SessionManager,
                           sub: &mut Option<SessionSub>,
@@ -341,9 +356,13 @@ where
                            last_hash: &mut Option<u64>,
                            pending_none: &mut Option<Instant>,
                            dumped: &mut bool,
-                           is_fb: &mut bool| {
+                           is_fb: &mut bool,
+                           hd_worker: &mut HdCoverWorker,
+                           last_hd_req: &mut Option<HdRequest>| {
                 let Some(ref active) = sub else {
                     *pending_none = None;
+                    hd_worker.cancel_in_flight();
+                    *last_hd_req = None;
                     if !*is_fb {
                         *is_fb = true;
                         *last_hash = None;
@@ -390,6 +409,7 @@ where
                 if let Ok(props) = s.TryGetMediaPropertiesAsync().and_then(|op| op.join()) {
                     snap.title = props.Title().map(|v| v.to_string()).unwrap_or_default();
                     snap.artist = props.Artist().map(|v| v.to_string()).unwrap_or_default();
+                    snap.album = props.AlbumTitle().map(|v| v.to_string()).unwrap_or_default();
 
                     let raw_bytes = props
                         .Thumbnail()
@@ -455,6 +475,21 @@ where
                                             rgba,
                                             palette,
                                         });
+                                        if qualifies_for_hd(rw, rh, &snap.title) {
+                                            let req = HdRequest {
+                                                smtc_hash: hash,
+                                                fingerprint: CoverFingerprint::from_image(&decoded),
+                                                title: snap.title.clone(),
+                                                artist: snap.artist.clone(),
+                                                album: snap.album.clone(),
+                                                immediate: false,
+                                            };
+                                            *last_hd_req = Some(req.clone());
+                                            hd_worker.enqueue(req);
+                                        } else {
+                                            hd_worker.cancel_in_flight();
+                                            *last_hd_req = None;
+                                        }
                                     }
                                     Err(e) => {
                                         eprintln!("SMTC_COVER_DECODE_ERR fmt={fmt} bytes={} err={e}", bytes.len());
@@ -477,7 +512,7 @@ where
             };
 
             attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
-            refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
+            refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback, &mut hd_worker, &mut last_hd_req);
 
             loop {
                 let wait = match pending_none_deadline {
@@ -487,10 +522,10 @@ where
                 match rx.recv_timeout(wait) {
                     Ok(WorkerMsg::RescanManager) => {
                         attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
-                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
+                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback, &mut hd_worker, &mut last_hd_req);
                     }
                     Ok(WorkerMsg::RefreshSession) => {
-                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
+                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback, &mut hd_worker, &mut last_hd_req);
                     }
                     Ok(WorkerMsg::Cmd(SmtcCommand::UpdatePolicy {
                         pinned_source: next_pin,
@@ -499,8 +534,20 @@ where
                         pinned_source = next_pin;
                         ignored_sources = next_ign;
                         last_cover_hash = None;
+                        hd_worker.cancel_in_flight();
+                        last_hd_req = None;
                         attach(&mgr, &mut sub, &tx_mgr, pinned_source.as_deref(), &ignored_sources);
-                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback);
+                        refresh(&sub, &mut last_cover_hash, &mut pending_none_deadline, &mut dumped_once, &mut is_fallback, &mut hd_worker, &mut last_hd_req);
+                    }
+                    Ok(WorkerMsg::Cmd(SmtcCommand::SetFetchHdCover(en))) => {
+                        let was_enabled = hd_worker.is_enabled();
+                        hd_worker.set_enabled(en);
+                        if en && !was_enabled {
+                            if let Some(mut req) = last_hd_req.clone() {
+                                req.immediate = true;
+                                hd_worker.enqueue(req);
+                            }
+                        }
                     }
                     Ok(WorkerMsg::Cmd(SmtcCommand::Shutdown)) => break,
                     Ok(WorkerMsg::Cmd(cmd)) => {
@@ -523,7 +570,7 @@ where
                                     "seek",
                                     active.session.TryChangePlaybackPositionAsync(ticks).and_then(|op| op.join()),
                                 ),
-                                SmtcCommand::UpdatePolicy { .. } | SmtcCommand::Shutdown => unreachable!(),
+                                SmtcCommand::UpdatePolicy { .. } | SmtcCommand::SetFetchHdCover(_) | SmtcCommand::Shutdown => unreachable!(),
                             };
                             let ms = tc.elapsed().as_secs_f64() * 1000.0;
                             match res {
@@ -536,6 +583,8 @@ where
                         if let Some(dl) = pending_none_deadline {
                             if Instant::now() >= dl {
                                 pending_none_deadline = None;
+                                hd_worker.cancel_in_flight();
+                                last_hd_req = None;
                                 if !is_fallback {
                                     is_fallback = true;
                                     last_cover_hash = None;

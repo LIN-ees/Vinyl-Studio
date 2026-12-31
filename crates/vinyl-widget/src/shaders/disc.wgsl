@@ -43,7 +43,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let duv_dy = dpdy(uv_l);
 
   // Outer platter/groove sample uses zero-bias trilinear `tex_albedo` (preserves strobe AA!)
-  let cf_t = u.base_tint.w;
+  // Negative `base_tint.w` signals sleeve-only cover dissolve (e.g. HD upgrade): never sample `tex_prev_albedo`!
+  let cf_t = select(u.base_tint.w, 1.0, u.base_tint.w < 0.0);
   /*__SAMPLE_BLOCK__*/
 
   let is_platter = smoothstep(DISC_R - 0.003, DISC_R + 0.004, r);
