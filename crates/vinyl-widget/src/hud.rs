@@ -15,6 +15,9 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
+use crate::hud_comp::{HudComp, ShadowKey};
+use crate::hud_dx12::Dx12Error;
+use crate::hud_effects::should_use_composition_live;
 use crate::hud_layered::HudLayered;
 pub use crate::hud_layout::{build_hud_data, HudPlacement, VisualLayoutMode};
 use crate::hud_layout::{
@@ -31,6 +34,7 @@ const FADE_DURATION_SEC: f32 = 0.160;
 
 pub(crate) enum HudBackend {
     Layered(HudLayered),
+    Composition(HudComp),
 }
 
 impl HudBackend {
@@ -38,20 +42,20 @@ impl HudBackend {
     fn hwnd(&self) -> HWND {
         match self {
             Self::Layered(b) => b.hwnd(),
+            Self::Composition(b) => b.hwnd(),
         }
     }
 
     #[inline]
-    fn upload_pbgra(&mut self, pl: HudPlacement, w: u32, h: u32, px: &[u8], alpha: u8) -> bool {
-        match self {
-            Self::Layered(b) => b.upload_pbgra(pl, w, h, px, alpha),
-        }
+    fn is_composition(&self) -> bool {
+        matches!(self, Self::Composition(_))
     }
 
     #[inline]
     fn apply_alpha_only(&self, alpha: u8) {
         match self {
             Self::Layered(b) => b.apply_alpha_only(alpha),
+            Self::Composition(b) => b.apply_alpha_only(alpha),
         }
     }
 
@@ -59,20 +63,23 @@ impl HudBackend {
     fn show_noactivate(&self) {
         match self {
             Self::Layered(b) => b.show_noactivate(),
+            Self::Composition(b) => b.show_noactivate(),
         }
     }
 
     #[inline]
-    fn hide_window(&self) {
+    fn hide_window(&mut self) {
         match self {
             Self::Layered(b) => b.hide_window(),
+            Self::Composition(b) => b.hide_window(),
         }
     }
 
     #[inline]
-    fn sync_topmost(&self, topmost: bool) {
+    fn sync_topmost(&mut self, topmost: bool) {
         match self {
             Self::Layered(b) => b.sync_topmost(topmost),
+            Self::Composition(b) => b.sync_topmost(topmost),
         }
     }
 
@@ -80,6 +87,7 @@ impl HudBackend {
     fn set_timer(&self, timer_id: usize, ms: u32) {
         match self {
             Self::Layered(b) => b.set_timer(timer_id, ms),
+            Self::Composition(b) => b.set_timer(timer_id, ms),
         }
     }
 }
@@ -102,6 +110,7 @@ pub(crate) struct HudRuntime {
     pub(crate) last_progress_tick: Instant,
     pub(crate) seek: HudSeekState,
     last_zone: HudHitZone,
+    device_lost: bool,
 }
 
 thread_local! {
@@ -135,11 +144,53 @@ impl HudRuntime {
 
     pub(crate) fn paint_and_upload(&mut self, data: &HudRenderData) -> bool {
         let mut d = data.clone();
-        d.is_sleeve = matches!(self.layout_mode, VisualLayoutMode::Sleeve { .. });
-        let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, &d) else {
-            return false;
-        };
-        self.backend.upload_pbgra(self.placement, w, h, &pixels, self.alpha)
+        let is_sleeve = matches!(self.layout_mode, VisualLayoutMode::Sleeve { .. });
+        d.is_sleeve = is_sleeve;
+        match &mut self.backend {
+            HudBackend::Layered(layered) => {
+                let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, &d) else {
+                    return false;
+                };
+                layered.upload_pbgra(self.placement, w, h, &pixels, self.alpha)
+            }
+            HudBackend::Composition(comp) => {
+                let Ok((w, h, fg_px)) = self.renderer.render_foreground_pbgra(self.dpi, &d) else {
+                    return false;
+                };
+                let sk = ShadowKey { w, h, dpi: self.dpi, is_sleeve, light_theme: d.light_theme };
+                let sh_owned = if comp.needs_shadow_upload(sk) {
+                    Some(self.renderer.render_shadow_pbgra(self.dpi, &d).2)
+                } else {
+                    None
+                };
+                let d2d = self.renderer.d2d_factory();
+                match comp.upload_layers(
+                    self.placement,
+                    w,
+                    h,
+                    self.dpi,
+                    is_sleeve,
+                    d.light_theme,
+                    d.accent_rgb,
+                    sh_owned.as_deref(),
+                    &fg_px,
+                    self.alpha,
+                    d2d,
+                ) {
+                    Ok(()) => true,
+                    Err(Dx12Error::DeviceLost(e)) => {
+                        eprintln!("HUD_DX12_DEVICE_LOST err={e}");
+                        self.device_lost = true;
+                        false
+                    }
+                    Err(Dx12Error::Other(e)) => {
+                        eprintln!("HUD_COMP_UPLOAD_ERR err={e}");
+                        self.device_lost = true;
+                        false
+                    }
+                }
+            }
+        }
     }
 
     fn set_timer_ms(&mut self, ms: u32) {
@@ -187,7 +238,11 @@ impl HudRuntime {
     }
 
     pub(crate) fn wants_hand_cursor(&self) -> bool {
-        self.seek.is_seeking || matches!(self.last_zone, HudHitZone::TitleArea | HudHitZone::ProgressBar)
+        self.seek.is_seeking
+            || matches!(
+                self.last_zone,
+                HudHitZone::TitleArea | HudHitZone::ProgressBar | HudHitZone::Button(_)
+            )
     }
 
     pub(crate) fn on_dpi_changed(&mut self) {
@@ -349,6 +404,7 @@ pub struct HudController {
     light_theme: bool,
     enabled: bool,
     layout_mode: VisualLayoutMode,
+    wgpu_device: Option<wgpu::Device>,
     runtime: Option<Rc<RefCell<HudRuntime>>>,
 }
 
@@ -359,8 +415,33 @@ impl HudController {
         light_theme: bool,
         enabled: bool,
         layout_mode: VisualLayoutMode,
+        wgpu_device: Option<wgpu::Device>,
     ) -> Self {
-        Self { owner_hwnd, always_on_top, light_theme, enabled, layout_mode, runtime: None }
+        Self {
+            owner_hwnd,
+            always_on_top,
+            light_theme,
+            enabled,
+            layout_mode,
+            wgpu_device,
+            runtime: None,
+        }
+    }
+
+    pub fn backend_label(&self) -> &'static str {
+        match &self.runtime {
+            Some(r) => {
+                if r.borrow().backend.is_composition() { "composition" } else { "layered" }
+            }
+            None => "uninit",
+        }
+    }
+
+    pub fn last_upload_ms(&self) -> f64 {
+        self.runtime.as_ref().map_or(0.0, |r| match &r.borrow().backend {
+            HudBackend::Composition(c) => c.last_upload_ms(),
+            HudBackend::Layered(_) => 0.0,
+        })
     }
 
     pub fn is_initialized(&self) -> bool {
@@ -374,9 +455,20 @@ impl HudController {
         })
     }
 
+    fn drop_runtime_safely(&mut self) {
+        if let Some(rc) = self.runtime.take() {
+            rc.borrow_mut().hide_now();
+            HUD_RT.with(|slot| *slot.borrow_mut() = None);
+            drop(rc);
+        }
+    }
+
     fn ensure_runtime(&mut self) -> Option<Rc<RefCell<HudRuntime>>> {
         if let Some(ref rt) = self.runtime {
-            return Some(rt.clone());
+            if !rt.borrow().device_lost {
+                return Some(rt.clone());
+            }
+            self.drop_runtime_safely();
         }
         let renderer = match HudRenderer::new() {
             Ok(r) => r,
@@ -385,15 +477,45 @@ impl HudController {
                 return None;
             }
         };
-        let layered = HudLayered::new(
-            self.owner_hwnd,
-            self.always_on_top,
-            Some(crate::hud_input::hud_wnd_proc),
-        )?;
         let dpi = unsafe { GetDpiForWindow(self.owner_hwnd) }.max(96);
+        let backend = if should_use_composition_live() {
+            if let Some(ref dev) = self.wgpu_device {
+                match HudComp::new(
+                    self.owner_hwnd,
+                    self.always_on_top,
+                    Some(crate::hud_input::hud_wnd_proc),
+                    dev,
+                    dpi,
+                    self.light_theme,
+                    crate::palette::DARK_AMBER_RGB,
+                ) {
+                    Ok(c) => HudBackend::Composition(c),
+                    Err(e) => {
+                        eprintln!("HUD_COMP_FALLBACK err={e}");
+                        HudBackend::Layered(HudLayered::new(
+                            self.owner_hwnd,
+                            self.always_on_top,
+                            Some(crate::hud_input::hud_wnd_proc),
+                        )?)
+                    }
+                }
+            } else {
+                HudBackend::Layered(HudLayered::new(
+                    self.owner_hwnd,
+                    self.always_on_top,
+                    Some(crate::hud_input::hud_wnd_proc),
+                )?)
+            }
+        } else {
+            HudBackend::Layered(HudLayered::new(
+                self.owner_hwnd,
+                self.always_on_top,
+                Some(crate::hud_input::hud_wnd_proc),
+            )?)
+        };
         let rc = Rc::new(RefCell::new(HudRuntime {
             owner_hwnd: self.owner_hwnd,
-            backend: HudBackend::Layered(layered),
+            backend,
             renderer,
             dpi,
             layout_mode: self.layout_mode,
@@ -414,6 +536,7 @@ impl HudController {
             last_progress_tick: Instant::now(),
             seek: HudSeekState::default(),
             last_zone: HudHitZone::None,
+            device_lost: false,
         }));
         HUD_RT.with(|slot| *slot.borrow_mut() = Some(rc.clone()));
         self.runtime = Some(rc.clone());
@@ -516,15 +639,23 @@ impl HudController {
     pub fn sync_topmost(&mut self, topmost: bool) {
         self.always_on_top = topmost;
         if let Some(ref rc) = self.runtime {
-            rc.borrow().backend.sync_topmost(topmost);
+            rc.borrow_mut().backend.sync_topmost(topmost);
         }
     }
 
-    pub fn sync_theme(&mut self, light_theme: bool) {
-        if self.light_theme == light_theme {
+    /// Safe-point handler for `WM_SETTINGCHANGE` / `WM_THEMECHANGED` / `SPI_SETHIGHCONTRAST`.
+    /// Never runs inside `WndProc`; respects `VINYL_HUD_BACKDROP=off` veto unconditionally.
+    pub fn on_system_settings_changed(&mut self, light_theme: bool) {
+        self.light_theme = light_theme;
+        let want_comp = should_use_composition_live();
+        let rebuild = self.runtime.as_ref().is_some_and(|rc| {
+            let rt = rc.borrow();
+            rt.backend.is_composition() != want_comp || rt.device_lost
+        });
+        if rebuild {
+            self.drop_runtime_safely();
             return;
         }
-        self.light_theme = light_theme;
         if self.is_visible() {
             if let Some(ref rc) = self.runtime {
                 let mut rt = rc.borrow_mut();
@@ -532,6 +663,32 @@ impl HudController {
                 let d = rt.last_data.clone();
                 rt.paint_and_upload(&d);
             }
+        }
+    }
+
+    /// Safe-point handler for `WM_DISPLAYCHANGE` and `PBT_APMRESUMEAUTOMATIC`.
+    pub fn on_display_or_resume(&mut self) {
+        self.hide_immediately();
+        let lost = self.runtime.as_ref().is_some_and(|rc| {
+            let rt = rc.borrow();
+            if rt.device_lost {
+                return true;
+            }
+            match &rt.backend {
+                HudBackend::Composition(c) => !c.check_device_ok(),
+                HudBackend::Layered(_) => false,
+            }
+        });
+        if lost {
+            self.drop_runtime_safely();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn on_wgpu_device_replaced(&mut self, dev: Option<wgpu::Device>) {
+        self.wgpu_device = dev;
+        if self.runtime.as_ref().is_some_and(|rc| rc.borrow().backend.is_composition()) {
+            self.drop_runtime_safely();
         }
     }
 

@@ -1670,7 +1670,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vinyl-widget"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bytemuck",
  "image",
@@ -1679,6 +1679,8 @@ dependencies = [
  "serde_json",
  "wgpu",
  "windows 0.62.2",
+ "windows-collections",
+ "windows-core 0.62.2",
  "windows-numerics",
  "winit",
 ]

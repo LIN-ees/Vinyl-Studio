@@ -185,7 +185,7 @@ impl WidgetApp {
 
     pub(crate) fn handle_display_changed(&mut self) {
         if let Some(ref mut h) = self.hud {
-            h.hide_immediately();
+            h.on_display_or_resume();
         }
         if let Some(hwnd) = self.hwnd {
             let mut wr = RECT::default();
@@ -238,6 +238,9 @@ impl WidgetApp {
             self.last_step = now;
             self.next_frame = now;
             emit("POWER_RESUMED=true");
+            if let Some(ref mut h) = self.hud {
+                h.on_display_or_resume();
+            }
             self.sync_visibility();
             if self.currently_visible {
                 self.handle_display_changed();

@@ -6,9 +6,10 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, LoadCursorW, PostMessageW, SetCursor, HTCLIENT, HTTRANSPARENT, IDC_HAND,
-    MA_NOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER,
+    DefWindowProcW, LoadCursorW, PostMessageW, SetCursor, SetWindowLongPtrW, GWLP_USERDATA,
+    HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
+    WM_NCHITTEST, WM_SETCURSOR, WM_TIMER,
 };
 
 use crate::hud::{with_hud_rt, with_hud_rt_ref, HudRuntime, TIMER_ID};
@@ -140,15 +141,22 @@ pub(crate) extern "system" fn hud_wnd_proc(
             return LRESULT(if hit { HTCLIENT as isize } else { HTTRANSPARENT as isize });
         }
         WM_SETCURSOR => {
-            let hand = with_hud_rt_ref(|rt| rt.wants_hand_cursor()).unwrap_or(false);
-            if hand {
-                unsafe {
-                    if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
-                        SetCursor(Some(cur));
-                    }
+            let hit_code = (lparam.0 & 0xFFFF) as u16 as u32;
+            let hand = hit_code == HTCLIENT
+                && with_hud_rt_ref(|rt| rt.wants_hand_cursor()).unwrap_or(false);
+            let cur_id = if hand { IDC_HAND } else { IDC_ARROW };
+            unsafe {
+                if let Ok(cur) = LoadCursorW(None, cur_id) {
+                    SetCursor(Some(cur));
                 }
-                return LRESULT(1);
             }
+            return LRESULT(1);
+        }
+        WM_NCDESTROY => {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            }
+            return LRESULT(0);
         }
         WM_TIMER if wparam.0 == TIMER_ID => {
             with_hud_rt(|rt| rt.on_timer());

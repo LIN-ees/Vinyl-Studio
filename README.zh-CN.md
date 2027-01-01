@@ -42,9 +42,9 @@
 
 ## 核心亮点
 
-- **轻量纯原生（`5.32 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，默认**零**加载网络 DLL，闲时 **`0.0%` CPU / GPU**。
+- **轻量纯原生（`5.40 MiB`）**：常驻挂件为单个 Rust + DirectX 12 进程，**零**内置 WebView2 / Electron 运行时，默认**零**加载网络 DLL，闲时 **`0.0%` CPU / GPU**。
 - **真实质感、底座与 Glass Sleeve**：4 套程序化黑胶材质（`Classic` / 惯性晃动 `Liquid` / `Holo` / `Pearl`），搭配裸盘、`Aluminum` / `Space Gray` / `Walnut` / 烟熏 `Acrylic` 底座，或 **Glass Sleeve（液态玻璃封套）**——`B. Liquid Glass` 一体成型 `7.5 DIP` 折射厚边、黑胶穿边雾化折射 + 抽出/抬起/浮置封皮之上旋转（真镂空圆孔）、稳态 `~238 DIP` 跑道真跨进程穿透。
-- **克制的悬停交互**：首次悬停才懒加载的悬浮胶囊，支持封面取色强调条、`350 ms` 线性光切歌溶图 + OKLab 高光插值、可展开拖拽进度条（含实时时间码）以及点击歌名唤起当前播放器。
+- **系统级真毛玻璃悬停交互**：首次悬停才懒加载的悬浮胶囊采用原生 **`HostBackdropBrush` 实时磨砂**（复用 `wgpu` DX12 队列，4 步 Vibrancy 效果链：`22 DIP` 模糊、`1.4×` 饱和度、Luminosity 明度上下限与微弱封面染色），内置 4 条件自动降级至纯软件 Layered 后端；支持 `350 ms` 线性光切歌溶图、可展开拖拽进度条（含实时时间码）、统一 `IDC_HAND` 悬停手型光标与点击歌名唤起播放器。
 - **可靠的 Windows 体验**：原生 SMTC 零轮询同步、浏览器音频屏蔽、托盘左键一键显隐、可选全局热键、事件驱动全屏自动休眠、锁定穿透 + 深浅任务栏自适应托盘解锁、Explorer 重启托盘复活、拔屏自动回迁与可选便携模式。
 - **坚持做减法**：无桌面滚动歌词、无花哨频谱柱、无遥测与账号；内置 **Appearance Studio** 默认静音启动、关闭即彻底退出。
 
@@ -62,15 +62,15 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 ### 绿色便携 Zip
 
-1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.5.2-win64-portable.zip`。
+1. 前往 [GitHub Releases](https://github.com/LIN-ees/Vinyl-Studio/releases/latest) 下载 `VinylStudio-v0.6.0-win64-portable.zip`。
 2. 解压至任意目录双击 `vinyl-widget.exe` 即可运行。*（可选：在同级新建空文件 `portable.flag`，配置将保存在 `.\data\`。）*
 
 > **Windows SmartScreen 提示：** 发行包由 GitHub Actions 从公开源码自动编译，未购买商业 EV 代码签名证书。首次启动若出现拦截提示，可先核对 `SHA256SUMS.txt`，再点击 **更多信息 → 仍要运行**：
 > ```powershell
-> Get-FileHash .\VinylStudio-v0.5.2-win64-portable.zip -Algorithm SHA256
+> Get-FileHash .\VinylStudio-v0.6.0-win64-portable.zip -Algorithm SHA256
 > ```
 
-**系统要求：** Windows 10/11（x64），支持 DirectX 12 与 DirectComposition。仅在打开 **Appearance Studio...** 时需要 Microsoft Edge WebView2 Runtime。
+**系统要求：** Windows 10/11（x64），支持 DirectX 12 与 DirectComposition。系统级 `HostBackdropBrush` 实时毛玻璃 HUD 需 **Windows 10 1809+（Build `>= 17763`）**，在 Build `< 17763`、关闭系统透明效果（`EnableTransparency == 0`）、高对比度模式、运行时创建失败或设置 `VINYL_HUD_BACKDROP=off` 时自动无感回退至纯软件 `Layered` 后端。仅在打开 **Appearance Studio...** 时需要 Microsoft Edge WebView2 Runtime。
 
 ---
 
@@ -111,7 +111,7 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 >   ```
 > - **直接拖入本地高清封面覆写**（`.png` / `.jpg` / `.jpeg` / `.webp` / `.bmp`，免按 `Shift`）：播放任意 SMTC 曲目时直接从资源管理器拖入本地图片即可覆写（`Glass Sleeve` 提亮 `10:30` 玻璃倒角、`Turntable` 提亮盘心外缘，无效文件不亮起）。后台线程异步解码并防解压炸弹（`<= 16 MiB`、`<= 8192 px`、`<= 64 MiB` 解码内存），自动修正 EXIF 方向、居中裁剪为 `512×512`（透明像素预铺 `#12141A`）并以 JPEG Q92 原子落盘至 **`%APPDATA%\VinylStudio\covers\`**（Roaming，免自动淘汰；便携模式为 `.\data\covers\`，保留 `.jpg` 后缀方便资源管理器看缩略图）。可在 `Media Source → Restore Original Artwork (Album/Track)`（无覆写时置灰）一键撤销，或 `Open Custom Covers Folder` 打开目录。自动下载的在线缓存则隔离存放在 **`%LOCALAPPDATA%\VinylStudio\cover_cache\`**（Local，上限 `64` 文件 / `16 MiB` LRU）。
 > - **可选在线高清封面补全（`Media Source → Fetch HD Artwork (Online)`，配置 `"fetch_hd_cover": false` 默认关闭）**：默认不加载 `winhttp.dll`、零外连。主动开启后，仅对近似正方形低清封面（`min_side < 256`、`0.8 <= w/h <= 1.25`，拦截 16:9 网页视频）向 Apple iTunes Search API（严格 `HTTPS` 443、禁用重定向）发送当前歌曲的 `(title, artist, album)`（不含任何设备标识）；先拉 `100×100` 经 `64-bit dHash`（`≤ 14/64`）与 `OKLab` 色差（`ΔE ≤ 0.14`）双校验通过后再下载原始 `600×600` JPEG，缓存于 `%LOCALAPPDATA%\VinylStudio\cover_cache\`（便携模式为 `.\data\cover_cache\`，上限 `64` 文件 / `16 MiB` LRU，随时删除该目录即可清空）。
-> - **Glass Sleeve（液态玻璃封套）与方向配置**（右键 `Plinth → Glass Sleeve`）：`B. Liquid Glass` 超椭圆 Squircle 封套（`r = 22 DIP, n = 3.6`）配 `7.5 DIP` 折射厚边（黑胶穿过倒角时 `0.52` 权重真实采样雾化折射，仅四角拐点施加 `±0.35 px` 微色散）。点击播放执行 `820 ms` 抽出 → 抬起 → 浮置封皮之上旋转（带柔化内倒角真镂空圆孔），暂停 `580 ms` 收回，播放切歌带 `500 ms` 防抖与 `960 ms` 换盘仪式；稳态下旁边 `~238 DIP` 透明跑道通过 `SetWindowRgn` 真跨进程点穿。**低清封面与 HUD 诚实说明**：`v0.5.0` 坚持 100% 离线零网络——针对网易云等 `135×135` 低清 SMTC 缩略图，默认离线模式仅在 GPU 侧运行纯 WGSL AMD FidelityFX CAS + 轻度平坦区去块与微弱零均值胶片微粒（`upscale_ratio > 1.5`，高清封面严格 `0.0` 噪点）。悬停胶囊采用 `94%` 高不透明 Squircle（`r = 22 DIP, n = 3.6`）+ `10:30`/`4:30` 双侧棱镜高光以确保在代码和网页上清晰可读，真正的系统级 `HostBackdropBrush` 背景模糊将在 `v0.6.0` 推出。滑出方向默认 `"auto"`（贴屏边缘自动朝余量更大一侧翻转），如需固定可在 `widget.json` 配置：
+> - **Glass Sleeve（液态玻璃封套）与方向配置**（右键 `Plinth → Glass Sleeve`）：`B. Liquid Glass` 超椭圆 Squircle 封套（`r = 22 DIP, n = 3.6`）配 `7.5 DIP` 折射厚边（黑胶穿过倒角时 `0.52` 权重真实采样雾化折射，仅四角拐点施加 `±0.35 px` 微色散）。点击播放执行 `820 ms` 抽出 → 抬起 → 浮置封皮之上旋转（带柔化内倒角真镂空圆孔），暂停 `580 ms` 收回，播放切歌带 `500 ms` 防抖与 `960 ms` 换盘仪式；稳态下旁边 `~238 DIP` 透明跑道通过 `SetWindowRgn` 真跨进程点穿。**低清封面与 HUD 说明**：针对网易云等 `135×135` 低清 SMTC 缩略图，默认离线模式仅在 GPU 侧运行纯 WGSL Rec.709 `Y`-CAS + 轻度平坦区去块与交错梯度微粒（`upscale_ratio > 1.5`，高清封面严格 `0.0` 噪点）。悬停胶囊采用 `HostBackdropBrush` 系统级实时毛玻璃 Squircle（Glass Sleeve `r = 22 DIP` / 唱盘 `r = 11.5 DIP`，`n = 3.6`）+ `10:30`/`4:30` 双侧棱镜高光与精确空心阴影，支持 4 条件自动降级及 `VINYL_HUD_BACKDROP=off` 强制回退。滑出方向默认 `"auto"`（贴屏边缘自动朝余量更大一侧翻转），如需固定可在 `widget.json` 配置：
 >   ```json
 >   "sleeve_direction": "auto" // "auto" | "right" | "left"
 >   ```
@@ -122,16 +122,17 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 
 实测于 Windows 11 真实桌面（`2560×1440 @ 240 Hz`、`120 DPI / 1.25×`、`Intel(R) UHD Graphics` DX12）。完整报告：[`bench/V031_REPORT.md`](bench/V031_REPORT.md) 与 [`bench/bench1b-desktop/BENCH1B_REPORT.md`](bench/bench1b-desktop/BENCH1B_REPORT.md)。
 
-### `v0.5.2` 常驻挂件（`625×325` 液态玻璃封套 / `325×325` 方形 · `Pearl` / `Holo`）
+### `v0.6.0` 常驻挂件（`625×325` 液态玻璃封套 / `325×325` 方形 · `Pearl` / `Holo`）
 
-| 指标 | `v0.5.2` 打包实测（`opt-level = "s"`） | `v0.5.1`（`opt-level = 3`） |
+| 指标 | `v0.6.0` 打包实测（`HostBackdropBrush`） | `v0.5.2`（纯 `Layered`） |
 | :--- | :---: | :---: |
-| 主程序体积（`vinyl-widget.exe`） | **`5.32 MiB`**（`5,577,216 B`，**`-1.61 MiB` / `-23.2%`**） | `6.92 MiB`（`7,260,160 B`） |
-| 工作室宿主（`vinyl-studio-host.exe`） | **`532.0 KiB`**（`544,768 B`，**`-53.5 KiB` / `-9.1%`**） | `585.5 KiB`（`599,552 B`） |
-| 便携 Zip（`win64`） | **`2.49 MiB`**（`2,608,451 B`，**`-20.7%`**） | `3.14 MiB`（`3,290,489 B`） |
-| `Glass Sleeve` 二次冷启（`first_frame_ms`） | **`1,165–1,191 ms`**（`bake_ms=1.04–1.12 ms`） | `1,468 ms`（`bake_ms=465 ms` 误计） |
-| 进程数 / WebView2 / `winhttp.dll` | **`1`** / **`0`** / **`0`** | **`1`** / **`0`** / **`0`** |
-| 单核 CPU % / GPU 3D %（闲置） | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
+| 主程序体积（`vinyl-widget.exe`） | **`5.40 MiB`**（`5,667,328 B`，**`+88.0 KiB`**） | `5.32 MiB`（`5,577,216 B`） |
+| 工作室宿主（`vinyl-studio-host.exe`） | **`532.0 KiB`**（`544,768 B`，**`+0 B`**） | `532.0 KiB`（`544,768 B`） |
+| 便携 Zip（`win64`） | **`2.52 MiB`**（`2,637,842 B`，**`+28.7 KiB`**） | `2.49 MiB`（`2,608,451 B`） |
+| `dwm.exe` GPU 3D（S2 悬停暂停 / S3 悬停旋转 / S4 滚动代码） | **`0.00%`** / **`3.64%`** / **`3.50%`** | `0.00%` / `2.66%` / `2.92%` |
+| 悬停前 DLL（`d3d11` / `coremessaging` / `winhttp` / `WebView2`） | **`0`** / **`0`** / **`0`** / **`0`** | **`0`** / **`0`** / **`0`** / **`0`** |
+| 首次悬停后 DLL（毛玻璃模式；应用自身零创建 D3D11 设备） | `d3d11.dll`、`coremessaging.dll` / `0` `d3d11on12` / `0` `winhttp` / `0` `WebView2` | `0` / `0` / `0` / `0` |
+| 单核 CPU % / GPU 3D %（闲置及 S2 悬停暂停） | **`0.0%`** / **`0.0%`** | **`0.0%`** / **`0.0%`** |
 
 > **为什么空载也有 ~97 MB 内存 / ~82 MB 共享显存？**
 > 自有纹理、Mipmap 与懒分配流体 FBO 合计 **`< 4 MB`**；`Glass Sleeve` 着色器与封套管线仅在开启时懒编译（`625×325` 宽跑道交换链与封套管线实测较唱盘态增耗 `+8.38 MB` Private WS / `+4.85 MB` Shared VRAM）；首次切歌时会按需懒分配 `1.31 MiB`（`512×512` 3-mip）跨帧溶图纹理（启动/未切歌 `+0.00 MB`，DX12 堆子分配实测净增 `~0.2 MB`）。其余为 Windows DX12 运行时、Intel 用户态驱动与 DirectComposition 交换链的固有底座。
@@ -150,7 +151,7 @@ scoop install https://github.com/LIN-ees/Vinyl-Studio/releases/latest/download/v
 <summary><strong>技术实现细节（Win32 / DX12 / OKLab）</strong></summary>
 
 - **DirectComposition 交换链**：`DxgiFromVisual` + `WS_EX_NOREDIRECTIONBITMAP` + `PreMultiplied` 非 sRGB `Bgra8Unorm`（`desired_maximum_frame_latency = 1`），全局左上 `10:30` 光源、`fwidth(r)` 抗摩尔纹各向异性沟槽、线性光 Alpha 加权 Mipmap、懒分配 `160×160 R16Float` 流体模拟与按需懒分配 `1.31 MiB`（`512×512` 3-mip）线性光切歌溶图 + OKLab 高光插值。
-- **零成本伴随 HUD**：首次悬停才创建的分层 Win32 窗，强制纯软件 Direct2D + 灰度 DirectWrite（无 ClearType 透明彩边、无 D3D11/DXGI 硬件设备）；隐藏即销毁定时器归零。
+- **懒加载 `HostBackdropBrush` 伴随 HUD（Path A）**：在 Windows 10 1809+（Build `>= 17763`）上，首次悬停才初始化 `Windows.UI.Composition`（系统内部按需拉入 `coremessaging.dll` 与 `d3d11.dll`，应用自身**零创建** D3D11/D3D11On12 设备，且首次悬停前严格 `0` 加载）；复用 `wgpu` DX12 `ID3D12Device` + `ID3D12CommandQueue` 与双 `CreateSwapChainForComposition`（`FLIP_DISCARD` / `PREMULTIPLIED` / `BGRA8` / `256 B` 行距 / `1000 ms` 栅栏超时），串联 4 步 Vibrancy 效果链（`GaussianBlur` → `Saturation` → `Blend(COLOR)` 适配 `dwmcore.dll` Luminosity 互换特性 → `Composite(SOURCE_OVER)`），配精确 `n = 3.6` 空心阴影 + `0.35 px` 内缩几何裁剪，隐藏时立即解绑并释放交换链。在 Build `< 17763`、关闭系统透明、高对比度、运行时失败或 `VINYL_HUD_BACKDROP=off` 时自动回退纯软件 Direct2D + 灰度 DirectWrite；隐藏即销毁定时器归零。
 - **感知色彩与对比度**：`32×32` 封面采样 `< 0.35 ms` 提取 OKLab 色盘；动态强调色恒定色相二分压入 sRGB 色域，并通过 WCAG 对比度校验（深色 `#14161D` `≥ 4.5:1`，浅色 `#FAF8F5` `≥ 3.8:1`）。
 - **安全系统集成**：严格过滤 `EnumWindows` + `IApplicationActivationManager`（零 `AttachThreadInput`）；`TaskbarCreated` 幂等复活托盘与 AppBar；`ABN_FULLSCREENAPP` + `SetWinEventHook(WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)` 全屏自动休眠；可选 `RegisterHotKey`（强制 `MOD_NOREPEAT`，拒绝裸键）；`Shell_TrayWnd` DPI + `SystemUsesLightTheme` 直通 BGRA 托盘图标；`ScaleFactorChanged` 比例拖拽重锚定、`WM_DISPLAYCHANGE` 拔屏回迁、`WM_POWERBROADCAST` 休眠停复帧。
 - **双进程物理隔离**：可选的 `vinyl-studio-host.exe`（`532.0 KiB`）编译期嵌入 Web Studio `dist/`，独立运行 WebView2，关窗即完全退净，绝不污染常驻挂件。

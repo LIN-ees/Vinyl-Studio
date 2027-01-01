@@ -3,6 +3,22 @@
 All notable user-facing changes to **Vinyl Studio** are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2027-01-01
+
+### Added
+- **Real-Time `HostBackdropBrush` Frosted-Glass Hover HUD (Path A DX12 Queue Reuse, 0 New Crates)**:
+  - Reuses `wgpu`'s `ID3D12Device` + `ID3D12CommandQueue` with 2× `CreateSwapChainForComposition` (`FLIP_DISCARD`, `PREMULTIPLIED`, `BGRA8`, `256 B` row pitch, independent command allocator/list/fence, reusable `Event` handle closed on `Drop`, `1000 ms` timeout).
+  - Enables `DWMWA_USE_HOSTBACKDROPBRUSH = 1` on Windows 11 and wires a 4-step Vibrancy effect graph (`GaussianBlur(22 DIP, HARD)` → `Saturation(1.40/1.45)` → `Blend(COLOR)` compensating for `dwmcore.dll`'s swapped `COLOR`/`LUMINOSITY` semantics → `Composite(SOURCE_OVER)`), yielding rich Dark Smoked Glass (`rgb(39,38,40)` on `#FFFFFF`) and luminous Light Frosted Pearl (`rgb(241,237,233)` on `#000000`) with saturated crimson/teal/amber vibrancy and zero visible 8-bit blur banding (`128×128` noise remains deferred).
+  - Exact `n = 3.6` G2 squircle hollow shadow (`alpha == 0` strictly inside), `0.35 px` inset `CompositionGeometricClip`, 3 sibling `SpriteVisual`s (no `LayerVisual`), and clean unbind + swapchain release on hide (`post_hide` Shared VRAM Δ `+0.06 MB`).
+  - Automatic 4-condition fallback to the `v0.5.2` pure-software Layered backend: OS Build `< 17763` (Win10 1809), `EnableTransparency == 0`, High Contrast (`SPI_GETHIGHCONTRAST`), runtime creation/device-lost failure, plus absolute `VINYL_HUD_BACKDROP=off` env veto (zero `widget.json` schema changes, zero new UI toggles).
+  - Dynamic `LoadLibraryExW("coremessaging.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)`. **Honest DLL disclosure**: pre-hover remains `0` `d3d11.dll` / `coremessaging.dll` / `winhttp.dll` / `WebView2`; on first hover in Composition mode, `Windows.UI.Composition` lazily loads `coremessaging.dll` and system `d3d11.dll` (`0` app-created D3D11/D3D11On12 devices; `d3d11on12` absent; `winhttp`/`WebView2` remain `0`).
+  - `vinyl-widget.exe`: `5,667,328 B` (`5.40 MiB`, `+88.0 KiB` vs `v0.5.2`); `vinyl-studio-host.exe`: `544,768 B` (`532.0 KiB`, `+0 B`); portable zip: `2,637,842 B` (`2.52 MiB`, `+28.7 KiB`).
+- **Unified `IDC_HAND` Hover Cursor & Module Split**: enables `IDC_HAND` across all 3 transport buttons, title area, and seek bar while strictly enforcing `IDC_ARROW` on the `22 DIP` `HTTRANSPARENT` shadow margin. Phase 1 (`2c10890`) extracted `hud_layered.rs` and `drop_handler.rs` and added `bench/probe_ole_dlls.py` ahead of `hud_effects.rs`, `hud_dx12.rs`, and `hud_comp.rs`.
+
+### Fixed
+- **Pre-Existing Debug Integer Overflow (`hud_layout.rs`)**: replaced `phys_x - self.last_drag_x` with `phys_x.abs_diff(self.last_drag_x) >= 1` (`100 - i32::MIN` in debug tests).
+- **`WM_POWERBROADCAST` Resume DeviceLost Recovery (`os_events.rs`)**: calls `hud.on_display_or_resume()` unconditionally on wake so lost DX12 composition swapchains rebuild even when the widget is hidden during resume.
+
 ## [0.5.2] - 2027-01-01
 
 ### Added

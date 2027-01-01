@@ -27,7 +27,7 @@ thread_local! {
     static HUD_CLASS_REGISTERED: RefCell<bool> = const { RefCell::new(false) };
 }
 
-fn ensure_class_registered(wnd_proc: WNDPROC) {
+pub(crate) fn ensure_hud_class_registered(wnd_proc: WNDPROC) -> windows::core::PCWSTR {
     HUD_CLASS_REGISTERED.with(|flag| {
         if *flag.borrow() {
             return;
@@ -42,6 +42,7 @@ fn ensure_class_registered(wnd_proc: WNDPROC) {
         unsafe { RegisterClassW(&wc) };
         *flag.borrow_mut() = true;
     });
+    HUD_CLASS_NAME
 }
 
 pub(crate) struct HudLayered {
@@ -55,7 +56,7 @@ pub(crate) struct HudLayered {
 
 impl HudLayered {
     pub(crate) fn new(owner_hwnd: HWND, always_on_top: bool, wnd_proc: WNDPROC) -> Option<Self> {
-        ensure_class_registered(wnd_proc);
+        ensure_hud_class_registered(wnd_proc);
         let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
         let ex = WS_EX_LAYERED
             | WS_EX_TOOLWINDOW

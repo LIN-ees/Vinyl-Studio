@@ -2006,3 +2006,149 @@ fn custom_cover_smtc_state_emits_before_cover_and_restores_same_hash() {
     assert!(sync_src.contains("if !custom_applied && had_custom"),
         "switching off a custom-covered track must immediately restore cached/in-memory cover");
 }
+
+#[test]
+fn hud_backdrop_eligibility_4_conditions_and_env_veto() {
+    use crate::hud_effects::{env_backdrop_disabled, should_use_composition, MIN_COMP_OS_BUILD};
+    assert_eq!(MIN_COMP_OS_BUILD, 17763);
+    assert!(!should_use_composition(17134, true, false, None));
+    assert!(!should_use_composition(17762, true, false, None));
+    assert!(should_use_composition(17763, true, false, None));
+    assert!(should_use_composition(26300, true, false, None));
+    assert!(!should_use_composition(26300, false, false, None));
+    assert!(!should_use_composition(26300, true, true, None));
+    for v in ["off", "OFF", " 0 ", "false", "False"] {
+        assert!(env_backdrop_disabled(Some(v)));
+        assert!(!should_use_composition(26300, true, false, Some(v)));
+    }
+    assert!(!env_backdrop_disabled(Some("on")));
+    assert!(should_use_composition(26300, true, false, Some("on")));
+}
+
+#[test]
+fn hud_vibrancy_params_dark_light_dpi_and_tint_bounds() {
+    use crate::hud_effects::compute_vibrancy_params;
+    let d96 = compute_vibrancy_params(96, false, [0.2, 0.7, 0.5]);
+    let d144 = compute_vibrancy_params(144, false, [2.0, -1.0, 0.5]);
+    let l120 = compute_vibrancy_params(120, true, [0.2, 0.7, 0.5]);
+    assert!((d96.blur_px - 22.0).abs() < 1e-3);
+    assert!((d144.blur_px - 33.0).abs() < 1e-3);
+    assert!((l120.blur_px - 27.5).abs() < 1e-3);
+    assert!((184..=199).contains(&d96.tint_color.A), "dark tint alpha={}", d96.tint_color.A);
+    assert!((199..=215).contains(&l120.tint_color.A), "light tint alpha={}", l120.tint_color.A);
+    let d_clamped = compute_vibrancy_params(144, false, [1.0, 0.0, 0.5]);
+    assert_eq!(d144.tint_color, d_clamped.tint_color);
+}
+
+#[test]
+fn hud_hollow_squircle_shadow_strict_zero_interior_and_borders() {
+    use crate::hud_glass::{
+        exact_squircle_sdf, render_hollow_squircle_shadow_pbgra, SLEEVE_HUD_RADIUS, SQUIRCLE_N,
+        TURNTABLE_HUD_RADIUS,
+    };
+    for (is_sleeve, r) in [(true, SLEEVE_HUD_RADIUS), (false, TURNTABLE_HUD_RADIUS)] {
+        for light in [false, true] {
+            let dpi = 120u32;
+            let scale = dpi as f32 / 96.0;
+            let pill_w = if is_sleeve { 220.0f32 } else { 240.0f32 };
+            let phys_w = ((pill_w + HUD_SHADOW_PAD * 2.0) * scale).round() as u32;
+            let phys_h = ((HUD_PILL_H + HUD_SHADOW_PAD * 2.0) * scale).round() as u32;
+            let px = render_hollow_squircle_shadow_pbgra(
+                phys_w, phys_h, dpi, pill_w, HUD_PILL_H, HUD_SHADOW_PAD, r, SQUIRCLE_N, light,
+            );
+            let cx = HUD_SHADOW_PAD + pill_w * 0.5;
+            let cy = HUD_SHADOW_PAD + HUD_PILL_H * 0.5;
+            let mut max_outside_a = 0u8;
+            for py in 0..phys_h {
+                let ly = (py as f32 + 0.5) / scale;
+                for pxx in 0..phys_w {
+                    let lx = (pxx as f32 + 0.5) / scale;
+                    let a = px[((py * phys_w + pxx) * 4 + 3) as usize];
+                    let d = exact_squircle_sdf(lx, ly, cx, cy, pill_w, HUD_PILL_H, r, SQUIRCLE_N);
+                    if d <= 0.0 {
+                        assert_eq!(a, 0, "interior shadow bleed at ({pxx},{py}) d={d:.3} sleeve={is_sleeve} light={light}");
+                    }
+                    if pxx == 0 || py == 0 || pxx == phys_w - 1 || py == phys_h - 1 {
+                        assert_eq!(a, 0, "outer border shadow clip at ({pxx},{py})");
+                    }
+                    if d > 1.5 && ly > cy + HUD_PILL_H * 0.45 {
+                        max_outside_a = max_outside_a.max(a);
+                    }
+                }
+            }
+            assert!(max_outside_a >= 10, "expected visible exterior shadow, got max_a={max_outside_a}");
+        }
+    }
+}
+
+#[test]
+fn hud_foreground_only_has_transparent_interior_and_visible_text_and_rims() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let renderer = HudRenderer::new().expect("HudRenderer::new");
+    let data = HudRenderData {
+        title: "夜曲 ☾".to_string(),
+        artist: "周杰伦".to_string(),
+        source: "NetEase Music".to_string(),
+        pill_w: 220.0,
+        has_session: true,
+        is_playing: true,
+        can_toggle: true,
+        can_prev: true,
+        can_next: true,
+        progress: Some(0.42),
+        end_sec: 226.0,
+        is_sleeve: true,
+        ..Default::default()
+    };
+    let (w, _h, px) = renderer.render_foreground_pbgra(120, &data).expect("render_foreground_pbgra");
+    // Empty interior gap pixels (strictly between title text column and Prev button hitbox).
+    let scale = 120.0f32 / 96.0;
+    let gap_x = ((HUD_SHADOW_PAD + 220.0 - 84.0) * scale).round() as u32;
+    let gap_y = ((HUD_SHADOW_PAD + 16.0) * scale).round() as u32;
+    let gap_a = px[((gap_y * w + gap_x) * 4 + 3) as usize];
+    assert_eq!(gap_a, 0, "foreground layer must NOT draw opaque 94% background fill");
+    let px0 = ((HUD_SHADOW_PAD + 10.0) * scale).round() as u32;
+    let px1 = ((HUD_SHADOW_PAD + 210.0) * scale).round() as u32;
+    let py0 = ((HUD_SHADOW_PAD + 6.0) * scale).round() as u32;
+    let py1 = ((HUD_SHADOW_PAD + HUD_PILL_H - 6.0) * scale).round() as u32;
+    let mut empty_in = 0usize;
+    let mut total_in = 0usize;
+    for yy in py0..py1 {
+        for xx in px0..px1 {
+            total_in += 1;
+            if px[((yy * w + xx) * 4 + 3) as usize] == 0 {
+                empty_in += 1;
+            }
+        }
+    }
+    assert!(empty_in * 2 > total_in, "expected >50% transparent interior, got {empty_in}/{total_in}");
+    // Outer corners strictly transparent, and text/rim pixels strictly present
+    assert_eq!(px[3], 0);
+    let non_zero = px.chunks_exact(4).filter(|c| c[3] > 20).count();
+    assert!(non_zero > 200, "expected visible foreground rims/text pixels, got {non_zero}");
+}
+
+#[test]
+fn hud_button_zone_wants_hand_cursor_and_shadow_margin_does_not() {
+    use crate::hud_layout::{hit_test_hud_zone, HudHitZone};
+    let data = HudRenderData {
+        pill_w: 240.0,
+        has_session: true,
+        can_prev: true,
+        can_toggle: true,
+        can_next: true,
+        can_seek: true,
+        progress: Some(0.5),
+        end_sec: 200.0,
+        ..Default::default()
+    };
+    let (prev_cx, play_cx, next_cx) = crate::hud_layout::hud_btn_centers(240.0);
+    let btn_cy = crate::hud_layout::hud_vertical_layout(true).btn_cy;
+    for cx in [prev_cx, play_cx, next_cx] {
+        assert!(matches!(hit_test_hud_zone(cx, btn_cy, &data), HudHitZone::Button(_)));
+    }
+    assert_eq!(hit_test_hud_zone(4.0, 4.0, &data), HudHitZone::None);
+    let hud_src = include_str!("hud.rs");
+    assert!(hud_src.contains("HudHitZone::TitleArea | HudHitZone::ProgressBar | HudHitZone::Button(_)"));
+}

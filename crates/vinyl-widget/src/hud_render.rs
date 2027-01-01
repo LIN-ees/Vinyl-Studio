@@ -22,7 +22,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use crate::hud_glass::{
-    composite_squircle_shadow_under, draw_hud_glass_surface, HudSurfaceStyle,
+    composite_squircle_shadow_under, draw_hud_glass_surface, draw_hud_prism_rims_only,
+    render_hollow_squircle_shadow_pbgra, HudSurfaceStyle, SQUIRCLE_N,
 };
 use crate::hud_layout::{compact_source_name, format_timecode};
 pub use crate::hud_layout::{hud_btn_centers, hud_vertical_layout, HudButton};
@@ -267,8 +268,43 @@ impl HudRenderer {
         }
     }
 
+    pub(crate) fn d2d_factory(&self) -> &ID2D1Factory {
+        &self.d2d
+    }
+
+    /// Renders the standalone hollow `10:30` drop shadow (`alpha == 0` strictly inside `n = 3.6` squircle).
+    pub fn render_shadow_pbgra(&self, dpi: u32, data: &HudRenderData) -> (u32, u32, Vec<u8>) {
+        let dpi_clamped = dpi.max(96);
+        let scale = dpi_clamped as f32 / 96.0;
+        let pill_w = data.pill_w.clamp(220.0, 300.0);
+        let phys_w = ((pill_w + HUD_SHADOW_PAD * 2.0) * scale).round() as u32;
+        let phys_h = (HUD_TOTAL_H * scale).round() as u32;
+        let style = HudSurfaceStyle::for_hud(data.is_sleeve, data.light_theme, data.accent_rgb);
+        let pixels = render_hollow_squircle_shadow_pbgra(
+            phys_w,
+            phys_h,
+            dpi_clamped,
+            pill_w,
+            HUD_PILL_H,
+            HUD_SHADOW_PAD,
+            style.corner_r,
+            SQUIRCLE_N,
+            data.light_theme,
+        );
+        (phys_w, phys_h, pixels)
+    }
+
+    /// Renders the transparent foreground overlay (dual prism rims + text/controls/bar) for `HostBackdropBrush`.
+    pub fn render_foreground_pbgra(&self, dpi: u32, data: &HudRenderData) -> Result<(u32, u32, Vec<u8>), String> {
+        self.render_with_mode(dpi, data, false)
+    }
+
     /// Renders the responsive pill + soft drop shadow into a premultiplied BGRA byte buffer (`32bppPBGRA`).
     pub fn render_pbgra(&self, dpi: u32, data: &HudRenderData) -> Result<(u32, u32, Vec<u8>), String> {
+        self.render_with_mode(dpi, data, true)
+    }
+
+    fn render_with_mode(&self, dpi: u32, data: &HudRenderData, with_bg_and_shadow: bool) -> Result<(u32, u32, Vec<u8>), String> {
         let dpi_clamped = dpi.max(96);
         let scale = dpi_clamped as f32 / 96.0;
         let pill_w = data.pill_w.clamp(220.0, 300.0);
@@ -312,7 +348,11 @@ impl HudRenderer {
             let pr = HUD_SHADOW_PAD + pill_w;
             let pb = HUD_SHADOW_PAD + HUD_PILL_H;
             let style = HudSurfaceStyle::for_hud(data.is_sleeve, data.light_theme, data.accent_rgb);
-            draw_hud_glass_surface(&self.d2d, &rt, rect(pl, pt, pr, pb), &style);
+            if with_bg_and_shadow {
+                draw_hud_glass_surface(&self.d2d, &rt, rect(pl, pt, pr, pb), &style);
+            } else {
+                draw_hud_prism_rims_only(&self.d2d, &rt, rect(pl, pt, pr, pb), &style);
+            }
 
             let (fg_main, fg_sub, hover_bg, track_bg) = if data.light_theme {
                 (
@@ -614,17 +654,19 @@ impl HudRenderer {
             let mut pixels = vec![0u8; (stride * phys_h) as usize];
             bmp.CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(|e| format!("WIC CopyPixels failed: {e}"))?;
-            composite_squircle_shadow_under(
-                &mut pixels,
-                phys_w,
-                phys_h,
-                dpi_clamped,
-                pill_w,
-                HUD_PILL_H,
-                HUD_SHADOW_PAD,
-                style.corner_r,
-                data.light_theme,
-            );
+            if with_bg_and_shadow {
+                composite_squircle_shadow_under(
+                    &mut pixels,
+                    phys_w,
+                    phys_h,
+                    dpi_clamped,
+                    pill_w,
+                    HUD_PILL_H,
+                    HUD_SHADOW_PAD,
+                    style.corner_r,
+                    data.light_theme,
+                );
+            }
 
             Ok((phys_w, phys_h, pixels))
         }

@@ -559,12 +559,13 @@ impl WidgetApp {
             if let Some(ref mut hud_ctrl) = self.hud {
                 if let Some(pl) = hud_ctrl.show_preview_pinned(data, light) {
                     emit(&format!(
-                        "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{}",
+                        "HUD_STATE lazy_init={} visible={} flipped_above={} pill_w_dip={} pill_rect={},{},{},{} backend={}",
                         hud_ctrl.is_initialized(),
                         hud_ctrl.is_visible(),
                         pl.flipped_above,
                         pl.pill_w_dip,
-                        pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom
+                        pl.pill_left, pl.pill_top, pl.pill_right, pl.pill_bottom,
+                        hud_ctrl.backend_label()
                     ));
                 }
             }
@@ -633,7 +634,12 @@ impl WidgetApp {
                 self.cycle_stage = 2;
                 if let Some(ref mut h) = self.hud {
                     let _ = h.show_preview_pinned(sample_preview_hud_data(false), false);
-                    emit(&format!("CYCLE_STAGE=shown HUD_LAZY_INIT={}", h.is_initialized()));
+                    emit(&format!(
+                        "CYCLE_STAGE=shown HUD_LAZY_INIT={} backend={} upload_ms={:.2}",
+                        h.is_initialized(),
+                        h.backend_label(),
+                        h.last_upload_ms()
+                    ));
                 }
             } else if self.cycle_stage == 2 && elapsed >= Duration::from_secs(4) {
                 self.cycle_stage = 3;

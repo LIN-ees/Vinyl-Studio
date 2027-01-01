@@ -21,10 +21,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowLongPtrW, GetWindowRect,
     PostMessageW, RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     TrackPopupMenuEx, GWL_EXSTYLE, HTCLIENT, HTTRANSPARENT, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SPI_SETHIGHCONTRAST, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP,
     WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONUP, WM_NCHITTEST, WM_NULL,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WS_EX_TRANSPARENT,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_THEMECHANGED as WIN_WM_THEMECHANGED,
+    WS_EX_TRANSPARENT,
 };
 
 use crate::config::{FinishKind, PlinthKind, SpeedPreset};
@@ -237,6 +238,11 @@ fn read_personalize_dword(name: PCWSTR) -> Option<u32> {
 /// Reads Windows app light/dark preference (`AppsUseLightTheme == 1`). Defaults to dark (`false`).
 pub fn is_system_light_theme() -> bool {
     read_personalize_dword(w!("AppsUseLightTheme")) == Some(1)
+}
+
+/// Reads Windows personalization transparency toggle (`EnableTransparency != 0`). Defaults to `true`.
+pub fn is_transparency_enabled() -> bool {
+    read_personalize_dword(w!("EnableTransparency")).unwrap_or(1) != 0
 }
 
 /// Reads Windows 11 taskbar light/dark preference (`SystemUsesLightTheme == 1`).
@@ -579,6 +585,12 @@ extern "system" fn widget_subclass_proc(
                     let _ = PostMessageW(Some(hwnd), WM_DISPLAY_CHANGED, WPARAM(0), LPARAM(0));
                 }
             }
+            if wparam.0 == SPI_SETHIGHCONTRAST.0 as usize {
+                flush_menu_themes();
+                unsafe {
+                    let _ = PostMessageW(Some(hwnd), WM_THEME_CHANGED, WPARAM(0), LPARAM(0));
+                }
+            }
             // Dynamically refresh Windows 11 light/dark menu & tray themes on ImmersiveColorSet changes
             if lparam.0 != 0 {
                 let wide = unsafe { PCWSTR(lparam.0 as *const u16).to_string().unwrap_or_default() };
@@ -588,6 +600,12 @@ extern "system" fn widget_subclass_proc(
                         let _ = PostMessageW(Some(hwnd), WM_THEME_CHANGED, WPARAM(0), LPARAM(0));
                     }
                 }
+            }
+        }
+        WIN_WM_THEMECHANGED => {
+            flush_menu_themes();
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_THEME_CHANGED, WPARAM(0), LPARAM(0));
             }
         }
         WM_HOTKEY => {

@@ -72,18 +72,19 @@ impl HudSurfaceStyle {
     }
 }
 
-/// Generates a closed G2-continuous superellipse-corner (`n = 3.6`) `ID2D1PathGeometry`.
-pub fn build_squircle_path(
+/// Generates a closed G2-continuous superellipse-corner (`n = 3.6`) `ID2D1PathGeometry` with configurable segments/corner.
+pub fn build_squircle_path_steps(
     d2d: &ID2D1Factory,
     rect: D2D_RECT_F,
     radius: f32,
     n: f32,
+    steps: usize,
 ) -> Option<ID2D1PathGeometry> {
     let w = (rect.right - rect.left).max(1.0);
     let h = (rect.bottom - rect.top).max(1.0);
     let r = radius.clamp(1.0, w.min(h) * 0.5);
     let inv_n = 1.0 / n.max(2.0);
-    let steps = 10usize;
+    let segs = steps.max(4);
     let corners = [
         (rect.right - r, rect.top + r, 0.0f32, std::f32::consts::FRAC_PI_2),
         (rect.left + r, rect.top + r, std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
@@ -96,8 +97,8 @@ pub fn build_squircle_path(
         let sink = geom.Open().ok()?;
         let mut started = false;
         for (cx, cy, a0, a1) in corners {
-            for s in 0..=steps {
-                let a = a0 + (a1 - a0) * (s as f32 / steps as f32);
+            for s in 0..=segs {
+                let a = a0 + (a1 - a0) * (s as f32 / segs as f32);
                 let ca = a.cos();
                 let sa = a.sin();
                 let ox = ca.signum() * ca.abs().powf(2.0 * inv_n) * r;
@@ -115,6 +116,16 @@ pub fn build_squircle_path(
         sink.Close().ok()?;
         Some(geom)
     }
+}
+
+/// Generates a closed G2-continuous superellipse-corner (`n = 3.6`) `ID2D1PathGeometry` (10 segments/corner).
+pub fn build_squircle_path(
+    d2d: &ID2D1Factory,
+    rect: D2D_RECT_F,
+    radius: f32,
+    n: f32,
+) -> Option<ID2D1PathGeometry> {
+    build_squircle_path_steps(d2d, rect, radius, n, 10)
 }
 
 fn inset_rect(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
@@ -186,6 +197,167 @@ pub fn draw_hud_glass_surface(
             rt.DrawGeometry(&border_path, &br_bd, 0.9, None);
         }
     }
+}
+
+/// Draws ONLY the dual `10:30` / `4:30` prism rim highlights and perimeter border (20 segs/corner),
+/// leaving the interior strictly transparent for `HostBackdropBrush` composition underneath.
+pub fn draw_hud_prism_rims_only(
+    d2d: &ID2D1Factory,
+    rt: &ID2D1RenderTarget,
+    rect: D2D_RECT_F,
+    style: &HudSurfaceStyle,
+) {
+    let pill_w = rect.right - rect.left;
+    let Some(inner_hi) = build_squircle_path_steps(
+        d2d,
+        inset_rect(rect, 1.05),
+        (style.corner_r - 1.05).max(1.0),
+        style.squircle_n,
+        20,
+    ) else {
+        return;
+    };
+    let Some(border_path) = build_squircle_path_steps(
+        d2d,
+        inset_rect(rect, 0.45),
+        (style.corner_r - 0.45).max(1.0),
+        style.squircle_n,
+        20,
+    ) else {
+        return;
+    };
+
+    unsafe {
+        // Primary 10:30 prism chamfer highlight wrapping smoothly across upper Squircle curvature.
+        let s1 = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: style.hi_1030_peak },
+            D2D1_GRADIENT_STOP { position: 0.28, color: style.hi_1030_mid },
+            D2D1_GRADIENT_STOP { position: 0.56, color: col(1.0, 1.0, 1.0, 0.0) },
+        ];
+        if let Ok(gsc) = rt.CreateGradientStopCollection(&s1, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+            let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: rect.left + pill_w * 0.20, Y: rect.top + 0.5 },
+                endPoint: Vector2 { X: rect.left + pill_w * 0.62, Y: rect.bottom - 0.5 },
+            };
+            if let Ok(br) = rt.CreateLinearGradientBrush(&props, None, &gsc) {
+                rt.DrawGeometry(&inner_hi, &br, 1.05, None);
+            }
+        }
+        // Secondary 4:30 counter-reflection rim.
+        let s2 = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: style.hi_430_peak },
+            D2D1_GRADIENT_STOP { position: 0.32, color: col(1.0, 1.0, 1.0, 0.0) },
+        ];
+        if let Ok(gsc2) = rt.CreateGradientStopCollection(&s2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+            let props2 = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: Vector2 { X: rect.right - pill_w * 0.14, Y: rect.bottom - 0.5 },
+                endPoint: Vector2 { X: rect.left + pill_w * 0.45, Y: rect.top + 0.5 },
+            };
+            if let Ok(br2) = rt.CreateLinearGradientBrush(&props2, None, &gsc2) {
+                rt.DrawGeometry(&inner_hi, &br2, 1.05, None);
+            }
+        }
+        if let Ok(br_bd) = rt.CreateSolidColorBrush(&style.border, None) {
+            rt.DrawGeometry(&border_path, &br_bd, 0.95, None);
+        }
+    }
+}
+
+/// Exact superellipse-corner squircle signed distance (`<= 0.0` strictly inside `n`-squircle).
+/// Prevents the `1.112 DIP` corner shadow bleed of the `0.72 * corner_r` rounded-box approximation.
+#[inline]
+pub fn exact_squircle_sdf(
+    lx: f32,
+    ly: f32,
+    cx: f32,
+    cy: f32,
+    pill_w: f32,
+    pill_h: f32,
+    corner_r: f32,
+    n: f32,
+) -> f32 {
+    let r = corner_r.clamp(1.0, pill_w.min(pill_h) * 0.5);
+    let ax = (lx - cx).abs();
+    let ay = (ly - cy).abs();
+    let bx = pill_w * 0.5 - r;
+    let by = pill_h * 0.5 - r;
+    if ax <= bx && ay <= by {
+        (ax - pill_w * 0.5).max(ay - pill_h * 0.5)
+    } else if ax <= bx {
+        ay - pill_h * 0.5
+    } else if ay <= by {
+        ax - pill_w * 0.5
+    } else {
+        let ux = (ax - bx) / r;
+        let uy = (ay - by) / r;
+        let n_eff = n.max(2.0);
+        let rho = (ux.powf(n_eff) + uy.powf(n_eff)).powf(1.0 / n_eff);
+        (rho - 1.0) * r
+    }
+}
+
+/// Renders a standalone hollow `10:30` Gaussian CDF drop shadow (`32bppPBGRA`).
+/// Strictly enforces `alpha == 0` everywhere inside `exact_squircle_sdf <= 0.0` so `ContainerVisual`
+/// group opacity fades never bleed dark interior shadow through semi-transparent `HostBackdropBrush`.
+#[allow(clippy::too_many_arguments)]
+pub fn render_hollow_squircle_shadow_pbgra(
+    phys_w: u32,
+    phys_h: u32,
+    dpi: u32,
+    pill_w: f32,
+    pill_h: f32,
+    shadow_pad: f32,
+    corner_r: f32,
+    squircle_n: f32,
+    light_theme: bool,
+) -> Vec<u8> {
+    let mut pixels = vec![0u8; (phys_w * phys_h * 4) as usize];
+    let scale = dpi.max(96) as f32 / 96.0;
+    let cx = shadow_pad + pill_w * 0.5;
+    let cy_pill = shadow_pad + pill_h * 0.5;
+    let sigma = 4.6f32;
+    let max_r = 16.5f32;
+    let win_span = 5.5f32;
+
+    let (off_x, off_y, shrink, peak_a, sh_r, sh_g, sh_b) = if light_theme {
+        (3.0f32, 5.5f32, 1.5f32, 0.14f32, 50.0 / 255.0, 42.0 / 255.0, 32.0 / 255.0)
+    } else {
+        (2.4f32, 4.8f32, 1.2f32, 0.44f32, 0.0f32, 0.0f32, 0.0f32)
+    };
+    let cx_shadow = cx + off_x;
+    let cy_shadow = cy_pill + off_y;
+
+    for py in 0..phys_h {
+        let ly = (py as f32 + 0.5) / scale;
+        let row_off = (py * phys_w * 4) as usize;
+        for px in 0..phys_w {
+            let lx = (px as f32 + 0.5) / scale;
+            let d_exact = exact_squircle_sdf(lx, ly, cx, cy_pill, pill_w, pill_h, corner_r, squircle_n);
+            if d_exact <= 0.0 {
+                continue;
+            }
+            let d_sh = exact_squircle_sdf(lx, ly, cx_shadow, cy_shadow, pill_w, pill_h, corner_r, squircle_n) + shrink;
+            if d_sh >= max_r {
+                continue;
+            }
+            let ot = (d_exact * scale).clamp(0.0, 1.0);
+            let outside_mask = ot * ot * (3.0 - 2.0 * ot);
+            let wt = ((max_r - d_sh) / win_span).clamp(0.0, 1.0);
+            let win = wt * wt * (3.0 - 2.0 * wt);
+            let x = (d_sh / sigma).clamp(-5.0, 5.0);
+            let cdf = 0.5 * (1.0 - (0.797_884_56 * x * (1.0 + 0.044_715 * x * x)).tanh());
+            let sa = (peak_a * cdf * win * outside_mask).clamp(0.0, 1.0);
+            if sa <= 0.0 {
+                continue;
+            }
+            let idx = row_off + (px * 4) as usize;
+            pixels[idx] = (sh_b * sa * 255.0).round() as u8;
+            pixels[idx + 1] = (sh_g * sa * 255.0).round() as u8;
+            pixels[idx + 2] = (sh_r * sa * 255.0).round() as u8;
+            pixels[idx + 3] = (sa * 255.0).round() as u8;
+        }
+    }
+    pixels
 }
 
 /// Fast analytical 10:30 Gaussian CDF rounded-box shadow (`r_eff = corner_r * 0.72` approximates

@@ -13,6 +13,9 @@ mod drop_handler;
 mod fullscreen_guard;
 mod hotkey;
 mod hud;
+mod hud_comp;
+mod hud_dx12;
+mod hud_effects;
 mod hud_glass;
 mod hud_input;
 mod hud_layered;
@@ -372,6 +375,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             is_system_light_theme(),
             self.cfg.show_hover_hud,
             self.layout_mode(),
+            Some(renderer.device.clone()),
         );
 
         self.window = Some(window);
@@ -429,7 +433,7 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
             WidgetEvent::CaptureLost => { self.cancel_drag(false); }
             WidgetEvent::ConfigReload => { self.apply_synced_config(); }
             WidgetEvent::ThemeChanged => {
-                if let Some(ref mut h) = self.hud { h.sync_theme(is_system_light_theme()); }
+                if let Some(ref mut h) = self.hud { h.on_system_settings_changed(is_system_light_theme()); }
                 if let Some(ref mut tray) = self.tray { tray.refresh_theme_and_dpi(); }
             }
             WidgetEvent::TaskbarCreated => self.handle_taskbar_created(),

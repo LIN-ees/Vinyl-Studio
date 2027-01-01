@@ -176,7 +176,7 @@ impl Default for HudSeekState {
 
 impl HudSeekState {
     pub fn should_repaint_drag(&mut self, now: Instant, phys_x: i32) -> bool {
-        let moved = (phys_x - self.last_drag_x).abs() >= 1;
+        let moved = phys_x.abs_diff(self.last_drag_x) >= 1;
         let elapsed_ok = self
             .last_drag_paint
             .is_none_or(|prev| now.duration_since(prev) >= SEEK_DRAG_MIN_INTERVAL);
