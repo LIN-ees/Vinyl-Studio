@@ -5,7 +5,7 @@
 //! - `WM_POWERBROADCAST` suspend/resume render gating (zero DX12 submits while suspended).
 
 use std::env;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::core::{HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
@@ -17,15 +17,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use winit::dpi::PhysicalSize;
-use winit::event::InnerSizeWriter;
+use winit::event::{ElementState, InnerSizeWriter, MouseButton, MouseScrollDelta};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
 use crate::bench_runner::emit;
-use crate::config::{reclamp_sleeve_window_rect, reclamp_window_rect, FinishKind};
+use crate::config::{
+    reclamp_sleeve_window_rect, reclamp_window_rect, FinishKind, MAX_LOGICAL_SIZE,
+    MIN_LOGICAL_SIZE,
+};
 use crate::physics::desired_frame_interval;
 use crate::sleeve::SwapAction;
-use crate::win32_shell::{apply_click_through_style, install_subclass, load_embedded_window_icons, set_hit_test_state};
+use crate::win32_shell::{
+    apply_click_through_style, install_subclass, load_embedded_window_icons, set_hit_test_state,
+    show_context_menu,
+};
 use crate::WidgetApp;
 
 /// Extracts the Win32 `HWND`, applies embedded multi-size icons, configures borderless
@@ -248,6 +254,95 @@ impl WidgetApp {
         }
     }
 
+    pub(crate) fn handle_mouse_input(&mut self, state: ElementState, button: MouseButton) {
+        match (button, state) {
+            (MouseButton::Left, ElementState::Pressed) => {
+                if let Some(hwnd) = self.hwnd {
+                    self.drag.on_left_down(hwnd);
+                }
+            }
+            (MouseButton::Left, ElementState::Released) => {
+                let end = self.drag.on_left_up();
+                let was_drag = self.apply_drag_end(end);
+                if !was_drag {
+                    // Single click (<= 4px) NEVER writes widget.json!
+                    if self.is_cursor_on_exposed_sleeve_disc() {
+                        self.last_click = None;
+                        self.toggle_play();
+                    } else {
+                        let now = Instant::now();
+                        let is_dbl = self
+                            .last_click
+                            .map(|(t, p)| {
+                                now.duration_since(t) < Duration::from_millis(400)
+                                    && (self.cursor_pos.0 - p.0).hypot(self.cursor_pos.1 - p.1) < 5.0
+                            })
+                            .unwrap_or(false);
+                        if is_dbl {
+                            self.last_click = None;
+                            self.toggle_play();
+                        } else {
+                            self.last_click = Some((now, self.cursor_pos));
+                        }
+                    }
+                }
+            }
+            (MouseButton::Right, ElementState::Released) => {
+                if let Some(ref mut h) = self.hud {
+                    h.hide_immediately();
+                }
+                if let Some(hwnd) = self.hwnd {
+                    show_context_menu(hwnd);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn handle_mouse_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.modifiers.control_key() {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y,
+                MouseScrollDelta::PixelDelta(p) => p.y as f32 / 120.0,
+            };
+            if dy.abs() > 0.01 {
+                let step = if dy > 0.0 { 20i32 } else { -20i32 };
+                let next = (self.cfg.size_logical as i32 + step)
+                    .clamp(MIN_LOGICAL_SIZE as i32, MAX_LOGICAL_SIZE as i32)
+                    as u32;
+                self.resize_logical(next);
+            }
+        }
+    }
+
+    pub(crate) fn poll_resize_hud_resume(&mut self, now: Instant) {
+        if let Some(resume_at) = self.resize_hud_resume {
+            if now >= resume_at {
+                self.resize_hud_resume = None;
+                if !self.cfg.click_through_locked && !self.drag.is_tracking() {
+                    if let Some(hwnd) = self.hwnd {
+                        let mut pt = POINT::default();
+                        let mut wr = RECT::default();
+                        let inside = unsafe {
+                            GetCursorPos(&mut pt).is_ok()
+                                && GetWindowRect(hwnd, &mut wr).is_ok()
+                                && pt.x >= wr.left
+                                && pt.x < wr.right
+                                && pt.y >= wr.top
+                                && pt.y < wr.bottom
+                        };
+                        if inside {
+                            let hud_data = self.build_hud_data();
+                            if let Some(ref mut h) = self.hud {
+                                h.on_widget_hover(hud_data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn tick_animation(&mut self, now: Instant) {
         if !self.is_animating() || now < self.next_frame {
             return;
@@ -281,19 +376,7 @@ impl WidgetApp {
             if !self.sleeve.is_animating() { self.sync_sleeve_window_rgn(false); }
             sleeve_busy = self.sleeve.is_animating();
         }
-        let hover_tgt = if self.drop_hover_valid { 1.0f32 } else { 0.0f32 };
-        let hover_busy = if (self.drop_hover_t - hover_tgt).abs() > 1e-4 {
-            let delta = dt / 0.150;
-            if self.drop_hover_t < hover_tgt {
-                self.drop_hover_t = (self.drop_hover_t + delta).min(hover_tgt);
-            } else {
-                self.drop_hover_t = (self.drop_hover_t - delta).max(hover_tgt);
-            }
-            (self.drop_hover_t - hover_tgt).abs() > 1e-4
-        } else {
-            self.drop_hover_t = hover_tgt;
-            false
-        };
+        let hover_busy = self.drop.step_hover(dt);
         let crossfading = if let Some(ref mut r) = self.renderer {
             r.step_crossfade(dt);
             r.is_crossfading()

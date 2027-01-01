@@ -1,35 +1,21 @@
-//! Lazy-initialized companion layered Win32 window for the hover HUD pill.
+//! Lazy-initialized companion hover HUD state machine & controller.
 //! - Zero resources allocated until first hover (cold start +0 ms, `show_hover_hud=false` = 0 cost).
-//! - Owned by widget HWND (`hWndParent`) so Z-order tracks naturally without taskbar entries.
-//! - `WS_EX_NOACTIVATE` + `MA_NOACTIVATE` prevents stealing editor focus on play/pause/skip clicks.
-//! - Fades via `UpdateLayeredWindow(SourceConstantAlpha)` with `hdcSrc = None` (zero D2D redraws).
+//! - Delegates windowing/upload to zero-allocation `enum HudBackend` (`Layered(HudLayered)`).
 //! - Kills its 50ms bridge timer immediately when hidden (`alpha == 0`) for strict 0% idle CPU.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
-    MonitorFromWindow, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST,
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, KillTimer,
-    LoadCursorW, RegisterClassW, SetCursor, SetTimer, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, HTCLIENT, HWND_NOTOPMOST, HWND_TOPMOST, HTTRANSPARENT, IDC_HAND,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
+use crate::hud_layered::HudLayered;
 pub use crate::hud_layout::{build_hud_data, HudPlacement, VisualLayoutMode};
 use crate::hud_layout::{
     compute_hud_placement_for_mode, hit_test_hud_zone, is_cursor_in_hover_zone_for_mode,
@@ -37,16 +23,70 @@ use crate::hud_layout::{
 };
 use crate::hud_render::{HudRenderData, HudRenderer};
 
-const HUD_CLASS_NAME: windows::core::PCWSTR = w!("VinylStudioHudPill");
-const TIMER_ID: usize = 1;
+pub(crate) const TIMER_ID: usize = 1;
 const TIMER_FADE_MS: u32 = 16;
 const TIMER_STEADY_MS: u32 = 50;
 const LEAVE_DELAY: Duration = Duration::from_millis(350);
 const FADE_DURATION_SEC: f32 = 0.160;
 
+pub(crate) enum HudBackend {
+    Layered(HudLayered),
+}
+
+impl HudBackend {
+    #[inline]
+    fn hwnd(&self) -> HWND {
+        match self {
+            Self::Layered(b) => b.hwnd(),
+        }
+    }
+
+    #[inline]
+    fn upload_pbgra(&mut self, pl: HudPlacement, w: u32, h: u32, px: &[u8], alpha: u8) -> bool {
+        match self {
+            Self::Layered(b) => b.upload_pbgra(pl, w, h, px, alpha),
+        }
+    }
+
+    #[inline]
+    fn apply_alpha_only(&self, alpha: u8) {
+        match self {
+            Self::Layered(b) => b.apply_alpha_only(alpha),
+        }
+    }
+
+    #[inline]
+    fn show_noactivate(&self) {
+        match self {
+            Self::Layered(b) => b.show_noactivate(),
+        }
+    }
+
+    #[inline]
+    fn hide_window(&self) {
+        match self {
+            Self::Layered(b) => b.hide_window(),
+        }
+    }
+
+    #[inline]
+    fn sync_topmost(&self, topmost: bool) {
+        match self {
+            Self::Layered(b) => b.sync_topmost(topmost),
+        }
+    }
+
+    #[inline]
+    fn set_timer(&self, timer_id: usize, ms: u32) {
+        match self {
+            Self::Layered(b) => b.set_timer(timer_id, ms),
+        }
+    }
+}
+
 pub(crate) struct HudRuntime {
     pub(crate) owner_hwnd: HWND,
-    pub(crate) hud_hwnd: HWND,
+    backend: HudBackend,
     renderer: HudRenderer,
     pub(crate) dpi: u32,
     layout_mode: VisualLayoutMode,
@@ -62,76 +102,16 @@ pub(crate) struct HudRuntime {
     pub(crate) last_progress_tick: Instant,
     pub(crate) seek: HudSeekState,
     last_zone: HudHitZone,
-    mem_dc: HDC,
-    hbmp: HBITMAP,
-    dib_bits: *mut u8,
-    dib_w: u32,
-    dib_h: u32,
 }
 
 thread_local! {
     static HUD_RT: RefCell<Option<Rc<RefCell<HudRuntime>>>> = const { RefCell::new(None) };
-    static HUD_CLASS_REGISTERED: RefCell<bool> = const { RefCell::new(false) };
 }
 
 impl HudRuntime {
-    fn free_dib(&mut self) {
-        unsafe {
-            if !self.hbmp.is_invalid() {
-                let _ = DeleteObject(self.hbmp.into());
-                self.hbmp = HBITMAP::default();
-            }
-            if !self.mem_dc.is_invalid() {
-                let _ = DeleteDC(self.mem_dc);
-                self.mem_dc = HDC::default();
-            }
-        }
-        self.dib_bits = std::ptr::null_mut();
-        self.dib_w = 0;
-        self.dib_h = 0;
-    }
-
-    fn ensure_dib(&mut self, w: u32, h: u32) -> bool {
-        if !self.mem_dc.is_invalid() && !self.hbmp.is_invalid() && self.dib_w == w && self.dib_h == h
-        {
-            return true;
-        }
-        self.free_dib();
-        unsafe {
-            let screen_dc = GetDC(None);
-            let mem_dc = CreateCompatibleDC(Some(screen_dc));
-            if mem_dc.is_invalid() {
-                let _ = ReleaseDC(None, screen_dc);
-                return false;
-            }
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32), // top-down DIB
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
-            let Ok(hbmp) = CreateDIBSection(Some(screen_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-            else {
-                let _ = DeleteDC(mem_dc);
-                let _ = ReleaseDC(None, screen_dc);
-                return false;
-            };
-            let _ = SelectObject(mem_dc, hbmp.into());
-            let _ = ReleaseDC(None, screen_dc);
-            self.mem_dc = mem_dc;
-            self.hbmp = hbmp;
-            self.dib_bits = bits as *mut u8;
-            self.dib_w = w;
-            self.dib_h = h;
-            true
-        }
+    #[inline]
+    pub(crate) fn hud_hwnd(&self) -> HWND {
+        self.backend.hwnd()
     }
 
     fn refresh_placement(&mut self) {
@@ -159,71 +139,14 @@ impl HudRuntime {
         let Ok((w, h, pixels)) = self.renderer.render_pbgra(self.dpi, &d) else {
             return false;
         };
-        if !self.ensure_dib(w, h) {
-            return false;
-        }
-        unsafe {
-            std::ptr::copy_nonoverlapping(pixels.as_ptr(), self.dib_bits, pixels.len());
-            let pt_dst = POINT { x: self.placement.win_x, y: self.placement.win_y };
-            let sz = SIZE { cx: w as i32, cy: h as i32 };
-            let pt_src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: self.alpha,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
-            let ok = UpdateLayeredWindow(
-                self.hud_hwnd,
-                None,
-                Some(&pt_dst),
-                Some(&sz),
-                Some(self.mem_dc),
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-            ok.is_ok()
-        }
-    }
-
-    /// Zero-redraw DWM compositor fade tick (`hdcSrc = None`).
-    fn apply_alpha_only(&self) {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: self.alpha,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
-        unsafe {
-            let _ = UpdateLayeredWindow(
-                self.hud_hwnd,
-                None,
-                None,
-                None,
-                None,
-                None,
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
-        }
+        self.backend.upload_pbgra(self.placement, w, h, &pixels, self.alpha)
     }
 
     fn set_timer_ms(&mut self, ms: u32) {
         if self.timer_ms == ms {
             return;
         }
-        if ms == 0 {
-            unsafe {
-                let _ = KillTimer(Some(self.hud_hwnd), TIMER_ID);
-            }
-        } else {
-            unsafe {
-                SetTimer(Some(self.hud_hwnd), TIMER_ID, ms, None);
-            }
-        }
+        self.backend.set_timer(TIMER_ID, ms);
         self.timer_ms = ms;
     }
 
@@ -239,7 +162,9 @@ impl HudRuntime {
         if self.seek.is_seeking {
             self.seek.is_seeking = false;
             self.seek.preview_pct = None;
-            unsafe { let _ = ReleaseCapture(); }
+            unsafe {
+                let _ = ReleaseCapture();
+            }
         }
         self.set_timer_ms(0);
         self.alpha = 0;
@@ -253,12 +178,26 @@ impl HudRuntime {
         self.last_data.seek_preview_pct = None;
         self.seek.bar_expand = 0.0;
         self.seek.bar_expand_target = 0.0;
-        unsafe {
-            let _ = ShowWindow(self.hud_hwnd, SW_HIDE);
-        }
+        self.backend.hide_window();
     }
 
-    fn on_timer(&mut self) {
+    pub(crate) fn hit_test_pill(&self, sx: i32, sy: i32) -> bool {
+        let pl = self.placement;
+        sx >= pl.pill_left && sx < pl.pill_right && sy >= pl.pill_top && sy < pl.pill_bottom
+    }
+
+    pub(crate) fn wants_hand_cursor(&self) -> bool {
+        self.seek.is_seeking || matches!(self.last_zone, HudHitZone::TitleArea | HudHitZone::ProgressBar)
+    }
+
+    pub(crate) fn on_dpi_changed(&mut self) {
+        self.refresh_placement();
+        self.last_data.pill_w = self.placement.pill_w_dip as f32;
+        let d = self.last_data.clone();
+        self.paint_and_upload(&d);
+    }
+
+    pub(crate) fn on_timer(&mut self) {
         if self.preview_pinned {
             return;
         }
@@ -279,7 +218,13 @@ impl HudRuntime {
             self.set_target_alpha(255);
             self.seek.set_expand_target(1.0, now);
         } else {
-            let inside = is_cursor_in_hover_zone_for_mode((pt.x, pt.y), wr, &self.placement, self.dpi, self.layout_mode);
+            let inside = is_cursor_in_hover_zone_for_mode(
+                (pt.x, pt.y),
+                wr,
+                &self.placement,
+                self.dpi,
+                self.layout_mode,
+            );
             if inside {
                 self.leave_since = None;
                 self.set_target_alpha(255);
@@ -295,7 +240,10 @@ impl HudRuntime {
                     self.last_data.hover_title = next_title;
                     dirty = true;
                 }
-                self.seek.set_expand_target(if matches!(zone, HudHitZone::ProgressBar) { 1.0 } else { 0.0 }, now);
+                self.seek.set_expand_target(
+                    if matches!(zone, HudHitZone::ProgressBar) { 1.0 } else { 0.0 },
+                    now,
+                );
             } else {
                 self.last_zone = HudHitZone::None;
                 if self.leave_since.is_none() {
@@ -338,7 +286,7 @@ impl HudRuntime {
             };
             if next_a != self.alpha {
                 self.alpha = next_a;
-                self.apply_alpha_only();
+                self.backend.apply_alpha_only(self.alpha);
             }
         }
 
@@ -378,120 +326,21 @@ impl HudRuntime {
 
 impl Drop for HudRuntime {
     fn drop(&mut self) {
+        // Kill timer BEFORE backend drops and destroys the HWND.
         self.set_timer_ms(0);
-        self.free_dib();
-        if !self.hud_hwnd.is_invalid() {
-            unsafe {
-                let _ = DestroyWindow(self.hud_hwnd);
-            }
-        }
     }
 }
 
-extern "system" fn hud_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_NCHITTEST => {
-            // Physical screen coords; pass outer 22 DIP shadow margin straight through to same-thread widget.
-            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
-            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let hit = HUD_RT.with(|slot| {
-                slot.borrow().as_ref().is_some_and(|rc| {
-                    let rt = rc.borrow();
-                    let pl = rt.placement;
-                    sx >= pl.pill_left && sx < pl.pill_right && sy >= pl.pill_top && sy < pl.pill_bottom
-                })
-            });
-            return LRESULT(if hit { HTCLIENT as isize } else { HTTRANSPARENT as isize });
-        }
-        WM_SETCURSOR => {
-            let hand = HUD_RT.with(|slot| {
-                slot.borrow().as_ref().is_some_and(|rc| {
-                    let rt = rc.borrow();
-                    rt.seek.is_seeking || matches!(rt.last_zone, HudHitZone::TitleArea | HudHitZone::ProgressBar)
-                })
-            });
-            if hand {
-                unsafe {
-                    if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
-                        SetCursor(Some(cur));
-                    }
-                }
-                return LRESULT(1);
-            }
-        }
-        WM_TIMER if wparam.0 == TIMER_ID => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow_mut().on_timer();
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_LBUTTONDOWN => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow_mut().on_left_down(lparam);
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_MOUSEMOVE => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow_mut().on_mouse_move(lparam);
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_LBUTTONUP => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow_mut().on_left_up(lparam);
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_CAPTURECHANGED | WM_CANCELMODE => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    rc.borrow_mut().on_cancel_seek();
-                }
-            });
-            return LRESULT(0);
-        }
-        WM_DPICHANGED => {
-            HUD_RT.with(|slot| {
-                if let Some(rc) = slot.borrow().as_ref().cloned() {
-                    let mut rt = rc.borrow_mut();
-                    rt.refresh_placement();
-                    rt.last_data.pill_w = rt.placement.pill_w_dip as f32;
-                    let d = rt.last_data.clone();
-                    rt.paint_and_upload(&d);
-                }
-            });
-            return LRESULT(0);
-        }
-        _ => {}
-    }
-    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+pub(crate) fn with_hud_rt<R>(f: impl FnOnce(&mut HudRuntime) -> R) -> Option<R> {
+    let rc = HUD_RT.with(|slot| slot.borrow().as_ref().cloned())?;
+    let mut rt = rc.borrow_mut();
+    Some(f(&mut rt))
 }
 
-fn ensure_class_registered() {
-    HUD_CLASS_REGISTERED.with(|flag| {
-        if *flag.borrow() {
-            return;
-        }
-        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let wc = WNDCLASSW {
-            lpfnWndProc: Some(hud_wnd_proc),
-            hInstance: hinst.into(),
-            lpszClassName: HUD_CLASS_NAME,
-            ..Default::default()
-        };
-        unsafe { RegisterClassW(&wc) };
-        *flag.borrow_mut() = true;
-    });
+pub(crate) fn with_hud_rt_ref<R>(f: impl FnOnce(&HudRuntime) -> R) -> Option<R> {
+    let rc = HUD_RT.with(|slot| slot.borrow().as_ref().cloned())?;
+    let rt = rc.borrow();
+    Some(f(&rt))
 }
 
 pub struct HudController {
@@ -511,14 +360,7 @@ impl HudController {
         enabled: bool,
         layout_mode: VisualLayoutMode,
     ) -> Self {
-        Self {
-            owner_hwnd,
-            always_on_top,
-            light_theme,
-            enabled,
-            layout_mode,
-            runtime: None,
-        }
+        Self { owner_hwnd, always_on_top, light_theme, enabled, layout_mode, runtime: None }
     }
 
     pub fn is_initialized(&self) -> bool {
@@ -526,19 +368,16 @@ impl HudController {
     }
 
     pub fn is_visible(&self) -> bool {
-        self.runtime
-            .as_ref()
-            .is_some_and(|r| {
-                let b = r.borrow();
-                b.alpha > 0 || b.target_alpha > 0
-            })
+        self.runtime.as_ref().is_some_and(|r| {
+            let b = r.borrow();
+            b.alpha > 0 || b.target_alpha > 0
+        })
     }
 
     fn ensure_runtime(&mut self) -> Option<Rc<RefCell<HudRuntime>>> {
         if let Some(ref rt) = self.runtime {
             return Some(rt.clone());
         }
-        ensure_class_registered();
         let renderer = match HudRenderer::new() {
             Ok(r) => r,
             Err(e) => {
@@ -546,34 +385,15 @@ impl HudController {
                 return None;
             }
         };
-        let hinst = unsafe { GetModuleHandleW(None).unwrap_or_default() };
-        let ex = WS_EX_LAYERED
-            | WS_EX_TOOLWINDOW
-            | WS_EX_NOACTIVATE
-            | if self.always_on_top { WS_EX_TOPMOST } else { Default::default() };
-        let Ok(hud_hwnd) = (unsafe {
-            CreateWindowExW(
-                ex,
-                HUD_CLASS_NAME,
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                1,
-                1,
-                Some(self.owner_hwnd), // Owned window tracks widget Z-order without taskbar icon!
-                None,
-                Some(hinst.into()),
-                None,
-            )
-        }) else {
-            eprintln!("HUD_CREATE_HWND_ERR");
-            return None;
-        };
+        let layered = HudLayered::new(
+            self.owner_hwnd,
+            self.always_on_top,
+            Some(crate::hud_input::hud_wnd_proc),
+        )?;
         let dpi = unsafe { GetDpiForWindow(self.owner_hwnd) }.max(96);
         let rc = Rc::new(RefCell::new(HudRuntime {
             owner_hwnd: self.owner_hwnd,
-            hud_hwnd,
+            backend: HudBackend::Layered(layered),
             renderer,
             dpi,
             layout_mode: self.layout_mode,
@@ -594,11 +414,6 @@ impl HudController {
             last_progress_tick: Instant::now(),
             seek: HudSeekState::default(),
             last_zone: HudHitZone::None,
-            mem_dc: HDC::default(),
-            hbmp: HBITMAP::default(),
-            dib_bits: std::ptr::null_mut(),
-            dib_w: 0,
-            dib_h: 0,
         }));
         HUD_RT.with(|slot| *slot.borrow_mut() = Some(rc.clone()));
         self.runtime = Some(rc.clone());
@@ -642,9 +457,7 @@ impl HudController {
             rt.paint_and_upload(&data);
         }
         if was_hidden {
-            unsafe {
-                let _ = ShowWindow(rt.hud_hwnd, SW_SHOWNOACTIVATE);
-            }
+            rt.backend.show_noactivate();
         }
         let next_ms = if rt.alpha != rt.target_alpha {
             TIMER_FADE_MS
@@ -667,9 +480,7 @@ impl HudController {
         rt.target_alpha = 255;
         rt.last_data = data.clone();
         rt.paint_and_upload(&data);
-        unsafe {
-            let _ = ShowWindow(rt.hud_hwnd, SW_SHOWNOACTIVATE);
-        }
+        rt.backend.show_noactivate();
         Some(rt.placement)
     }
 
@@ -686,8 +497,7 @@ impl HudController {
             data.bar_expand = rt.seek.bar_expand;
             data.seek_preview_pct = rt.seek.preview_pct;
             if let Some(inc) = data.progress {
-                let resolved = rt.seek.resolve_incoming_progress(Instant::now(), inc, timeline_updated_ms);
-                data.progress = Some(resolved);
+                data.progress = Some(rt.seek.resolve_incoming_progress(Instant::now(), inc, timeline_updated_ms));
             }
             if rt.last_data != data {
                 rt.last_data = data.clone();
@@ -706,11 +516,7 @@ impl HudController {
     pub fn sync_topmost(&mut self, topmost: bool) {
         self.always_on_top = topmost;
         if let Some(ref rc) = self.runtime {
-            let h = rc.borrow().hud_hwnd;
-            unsafe {
-                let z = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
-                let _ = SetWindowPos(h, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            }
+            rc.borrow().backend.sync_topmost(topmost);
         }
     }
 

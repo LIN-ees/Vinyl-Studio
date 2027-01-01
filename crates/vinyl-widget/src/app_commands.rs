@@ -176,19 +176,6 @@ impl WidgetApp {
         }
     }
 
-    pub(crate) fn set_drop_hover(&mut self, valid: bool) {
-        if self.drop_hover_valid == valid {
-            return;
-        }
-        self.drop_hover_valid = valid;
-        self.last_step = std::time::Instant::now();
-        self.next_frame = self.last_step;
-        // Critical for paused 0-FPS wake-up so drag-hover glow lights up & clears immediately.
-        if let Some(ref w) = self.window {
-            w.request_redraw();
-        }
-    }
-
     pub(crate) fn is_cursor_on_exposed_sleeve_disc(&self) -> bool { false }
 
     pub(crate) fn sync_shell_state(&mut self) {
@@ -217,7 +204,7 @@ impl WidgetApp {
             show_hover_hud: self.cfg.show_hover_hud,
             hud_dynamic_accent: self.cfg.hud_dynamic_accent,
             fetch_hd_cover: self.cfg.fetch_hd_cover,
-            custom_cover_scope: self.active_custom_cover.map(|(_, s)| s),
+            custom_cover_scope: self.drop.active_custom_cover.map(|(_, s)| s),
             active_app_id: self.smtc_state.app_id.clone(),
             pinned_source: self.cfg.pinned_source.clone(),
             ignored_sources: self.cfg.ignored_sources.clone(),
@@ -592,8 +579,7 @@ impl WidgetApp {
         let liquid_busy = self.cfg.finish == FinishKind::Liquid && self.gravity.should_step_fluid();
         let crossfade_busy = self.renderer.as_ref().is_some_and(|r| r.is_crossfading());
         let sleeve_busy = self.cfg.plinth.is_sleeve() && self.sleeve.is_animating();
-        let hover_tgt = if self.drop_hover_valid { 1.0f32 } else { 0.0f32 };
-        let hover_busy = (self.drop_hover_t - hover_tgt).abs() > 1e-4;
+        let hover_busy = self.drop.is_hover_animating();
         should_animate(
             self.currently_visible,
             self.is_effectively_playing(),

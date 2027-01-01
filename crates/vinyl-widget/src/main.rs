@@ -9,11 +9,13 @@ mod cover_custom;
 mod cover_hd;
 mod cover_http;
 mod drag;
+mod drop_handler;
 mod fullscreen_guard;
 mod hotkey;
 mod hud;
 mod hud_glass;
 mod hud_input;
+mod hud_layered;
 mod hud_layout;
 mod hud_render;
 mod media_source;
@@ -31,8 +33,6 @@ mod tests;
 mod tray_icon;
 mod win32_shell;
 
-use std::path::PathBuf;
-use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,11 +40,10 @@ use bench_runner::{
     attach_parent_console_if_cli, decode_default_cover_rgba, decode_default_sleeve_rgba, emit,
     parse_cli, run_render_audit, run_smtc_live_test, BenchRunner, CliOpts,
 };
-use config::{
-    resolve_window_pos, FinishKind, WidgetConfig, MAX_LOGICAL_SIZE, MIN_LOGICAL_SIZE,
-};
-use cover_custom::{CustomCoverResult, CustomCoverScope, CustomCoverWorker};
+use config::{resolve_window_pos, FinishKind, WidgetConfig};
+use cover_custom::CustomCoverResult;
 use drag::{DragEnd, DragPoll, DragState};
+use drop_handler::DropHoverState;
 use fullscreen_guard::FullscreenGuard;
 use hotkey::GlobalHotkey;
 use hud::HudController;
@@ -57,7 +56,7 @@ use smtc::{spawn_smtc_thread, SmtcCommand, SmtcEvent, SmtcHandle, SmtcSnapshot};
 use os_events::{configure_widget_window, show_fatal_error};
 use win32_shell::{
     acquire_single_instance, init_dark_mode_menus, is_system_light_theme,
-    show_context_menu, SingleInstanceGuard, TrayIcon, WM_APPBAR_NOTIFY_FWD, WM_CAPTURE_LOST,
+    SingleInstanceGuard, TrayIcon, WM_APPBAR_NOTIFY_FWD, WM_CAPTURE_LOST,
     WM_CONFIG_SYNC_FWD, WM_DISPLAY_CHANGED, WM_FULLSCREEN_CHECK_FWD, WM_HUD_SEEK, WM_MENU_ACTION,
     WM_POWER_STATE, WM_TASKBAR_CREATED, WM_THEME_CHANGED,
 };
@@ -69,7 +68,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Shell::DefSubclassProc;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::windows::WindowAttributesExtWindows;
@@ -141,13 +140,7 @@ pub(crate) struct WidgetApp {
     pub(crate) default_palette: VinylPalette,
     pub(crate) pending_swap: Option<(Option<(u32, Vec<u8>)>, VinylPalette, bool)>,
     pub(crate) sleeve_light_override: Option<bool>,
-    pub(crate) drop_hover_valid: bool,
-    pub(crate) drop_hover_t: f32,
-    pub(crate) pending_drop_batch: Option<PathBuf>,
-    pub(crate) cover_generation: u64,
-    pub(crate) cover_gen_atomic: Arc<AtomicU64>,
-    pub(crate) custom_worker: Option<CustomCoverWorker>,
-    pub(crate) active_custom_cover: Option<(u64, CustomCoverScope)>,
+    pub(crate) drop: DropHoverState,
     pub(crate) last_smtc_cover: Option<media_sync::SmtcOriginalCover>,
 
     pub(crate) motor: PlatterMotor,
@@ -159,10 +152,10 @@ pub(crate) struct WidgetApp {
     pub(crate) next_frame: Instant,
     first_frame_sent: bool,
 
-    modifiers: ModifiersState,
-    cursor_pos: (f64, f64),
-    drag: DragState,
-    last_click: Option<(Instant, (f64, f64))>,
+    pub(crate) modifiers: ModifiersState,
+    pub(crate) cursor_pos: (f64, f64),
+    pub(crate) drag: DragState,
+    pub(crate) last_click: Option<(Instant, (f64, f64))>,
 
     pub(crate) bench: BenchRunner,
     pub(crate) resize_hud_resume: Option<Instant>,
@@ -202,7 +195,7 @@ impl WidgetApp {
                 eng,
                 step_fluid,
                 is_playing,
-                self.drop_hover_t,
+                self.drop.hover_t,
             ) {
                 let now = Instant::now();
                 self.bench.record_frame(now, r.fluid_steps());
@@ -224,7 +217,7 @@ impl WidgetApp {
         }
     }
 
-    fn apply_drag_end(&mut self, end: DragEnd) -> bool {
+    pub(crate) fn apply_drag_end(&mut self, end: DragEnd) -> bool {
         if let (true, Some((x, y)), false) = (end.was_drag, end.final_pos, self.cli.bench_mode) {
             if self.cfg.plinth.is_sleeve() { self.refresh_sleeve_flip(None); }
             let mut wr = windows::Win32::Foundation::RECT::default();
@@ -482,25 +475,9 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                 self.cancel_drag(true);
                 self.set_drop_hover(false);
             }
-            WindowEvent::HoveredFile(path) => {
-                let valid = !self.cfg.click_through_locked
-                    && self.smtc_state.has_session
-                    && cover_custom::is_supported_image_ext(&path);
-                self.set_drop_hover(valid);
-            }
-            WindowEvent::HoveredFileCancelled => {
-                self.set_drop_hover(false);
-            }
-            WindowEvent::DroppedFile(path) => {
-                self.set_drop_hover(false);
-                if !self.cfg.click_through_locked
-                    && self.smtc_state.has_session
-                    && cover_custom::is_supported_image_ext(&path)
-                {
-                    // Multi-file drop deduplication: keep only the last valid image in the batch.
-                    self.pending_drop_batch = Some(path);
-                }
-            }
+            WindowEvent::HoveredFile(path) => self.handle_hovered_file(path),
+            WindowEvent::HoveredFileCancelled => self.handle_hovered_file_cancelled(),
+            WindowEvent::DroppedFile(path) => self.handle_dropped_file(path),
             WindowEvent::KeyboardInput { event, .. } => {
                 if event.state == ElementState::Pressed && event.logical_key == Key::Named(NamedKey::Escape) {
                     self.cancel_drag(true);
@@ -515,59 +492,8 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
                     if let Some(ref mut h) = self.hud { h.on_widget_hover(hud_data); }
                 }
             }
-            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
-                (MouseButton::Left, ElementState::Pressed) => {
-                    if let Some(hwnd) = self.hwnd { self.drag.on_left_down(hwnd); }
-                }
-                (MouseButton::Left, ElementState::Released) => {
-                    let end = self.drag.on_left_up();
-                    let was_drag = self.apply_drag_end(end);
-                    if !was_drag {
-                        // Single click (<= 4px) NEVER writes widget.json!
-                        if self.is_cursor_on_exposed_sleeve_disc() {
-                            self.last_click = None;
-                            self.toggle_play();
-                        } else {
-                            let now = Instant::now();
-                            let is_dbl = self
-                                .last_click
-                                .map(|(t, p)| {
-                                    now.duration_since(t) < Duration::from_millis(400)
-                                        && (self.cursor_pos.0 - p.0).hypot(self.cursor_pos.1 - p.1) < 5.0
-                                })
-                                .unwrap_or(false);
-                            if is_dbl {
-                                self.last_click = None;
-                                self.toggle_play();
-                            } else {
-                                self.last_click = Some((now, self.cursor_pos));
-                            }
-                        }
-                    }
-                }
-                (MouseButton::Right, ElementState::Released) => {
-                    if let Some(ref mut h) = self.hud { h.hide_immediately(); }
-                    if let Some(hwnd) = self.hwnd {
-                        show_context_menu(hwnd);
-                    }
-                }
-                _ => {}
-            },
-            WindowEvent::MouseWheel { delta, .. } => {
-                if self.modifiers.control_key() {
-                    let dy = match delta {
-                        MouseScrollDelta::LineDelta(_, y) => y,
-                        MouseScrollDelta::PixelDelta(p) => p.y as f32 / 120.0,
-                    };
-                    if dy.abs() > 0.01 {
-                        let step = if dy > 0.0 { 20i32 } else { -20i32 };
-                        let next = (self.cfg.size_logical as i32 + step)
-                            .clamp(MIN_LOGICAL_SIZE as i32, MAX_LOGICAL_SIZE as i32)
-                            as u32;
-                        self.resize_logical(next);
-                    }
-                }
-            }
+            WindowEvent::MouseInput { state, button, .. } => self.handle_mouse_input(state, button),
+            WindowEvent::MouseWheel { delta, .. } => self.handle_mouse_wheel(delta),
             WindowEvent::RedrawRequested => self.draw_now(),
             _ => {}
         }
@@ -582,38 +508,9 @@ impl ApplicationHandler<WidgetEvent> for WidgetApp {
         if self.poll_cli_modes(event_loop, now) {
             return;
         }
-        if let Some(drop_path) = self.pending_drop_batch.take() {
-            self.dispatch_drop_cover(drop_path);
-        }
-
+        self.flush_pending_drop_batch();
         if self.drag.is_tracking() { self.poll_drag(); }
-        if let Some(resume_at) = self.resize_hud_resume {
-            if now >= resume_at {
-                self.resize_hud_resume = None;
-                if !self.cfg.click_through_locked && !self.drag.is_tracking() {
-                    if let Some(hwnd) = self.hwnd {
-                        use windows::Win32::Foundation::{POINT, RECT};
-                        use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
-                        let mut pt = POINT::default();
-                        let mut wr = RECT::default();
-                        let inside = unsafe {
-                            GetCursorPos(&mut pt).is_ok()
-                                && GetWindowRect(hwnd, &mut wr).is_ok()
-                                && pt.x >= wr.left
-                                && pt.x < wr.right
-                                && pt.y >= wr.top
-                                && pt.y < wr.bottom
-                        };
-                        if inside {
-                            let hud_data = self.build_hud_data();
-                            if let Some(ref mut h) = self.hud {
-                                h.on_widget_hover(hud_data);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.poll_resize_hud_resume(now);
         self.tick_animation(now);
         let drag_wake = self.drag.is_tracking().then(|| now + Duration::from_millis(8));
         let mut next_wake: Option<Instant> = drag_wake;
@@ -703,13 +600,7 @@ fn main() {
         default_palette,
         pending_swap: None,
         sleeve_light_override: None,
-        drop_hover_valid: false,
-        drop_hover_t: 0.0,
-        pending_drop_batch: None,
-        cover_generation: 0,
-        cover_gen_atomic: Arc::new(AtomicU64::new(0)),
-        custom_worker: None,
-        active_custom_cover: None,
+        drop: DropHoverState::default(),
         last_smtc_cover: None,
         motor,
         tonearm: TonearmKinematics::default(),

@@ -3,11 +3,15 @@
 
 use std::time::Instant;
 
-use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, LoadCursorW, PostMessageW, SetCursor, HTCLIENT, HTTRANSPARENT, IDC_HAND,
+    MA_NOACTIVATE, WM_CANCELMODE, WM_CAPTURECHANGED, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR, WM_TIMER,
+};
 
-use crate::hud::HudRuntime;
+use crate::hud::{with_hud_rt, with_hud_rt_ref, HudRuntime, TIMER_ID};
 use crate::hud_layout::{hit_test_hud_zone, seek_pct_from_x, HudButton, HudHitZone};
 use crate::win32_shell::{CMD_NEXT, CMD_PLAY_PAUSE, CMD_PREV, WM_HUD_SEEK, WM_MENU_ACTION};
 
@@ -32,7 +36,7 @@ impl HudRuntime {
             self.last_data.bar_expand = 1.0;
             self.last_data.seek_preview_pct = Some(pct);
             unsafe {
-                SetCapture(self.hud_hwnd);
+                SetCapture(self.hud_hwnd());
             }
             let d = self.last_data.clone();
             self.paint_and_upload(&d);
@@ -118,4 +122,59 @@ impl HudRuntime {
             _ => {}
         }
     }
+}
+
+pub(crate) extern "system" fn hud_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => {
+            // Physical screen coords; pass outer 22 DIP shadow margin straight through to same-thread widget.
+            let sx = (lparam.0 & 0xFFFF) as i16 as i32;
+            let sy = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let hit = with_hud_rt_ref(|rt| rt.hit_test_pill(sx, sy)).unwrap_or(false);
+            return LRESULT(if hit { HTCLIENT as isize } else { HTTRANSPARENT as isize });
+        }
+        WM_SETCURSOR => {
+            let hand = with_hud_rt_ref(|rt| rt.wants_hand_cursor()).unwrap_or(false);
+            if hand {
+                unsafe {
+                    if let Ok(cur) = LoadCursorW(None, IDC_HAND) {
+                        SetCursor(Some(cur));
+                    }
+                }
+                return LRESULT(1);
+            }
+        }
+        WM_TIMER if wparam.0 == TIMER_ID => {
+            with_hud_rt(|rt| rt.on_timer());
+            return LRESULT(0);
+        }
+        WM_LBUTTONDOWN => {
+            with_hud_rt(|rt| rt.on_left_down(lparam));
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => {
+            with_hud_rt(|rt| rt.on_mouse_move(lparam));
+            return LRESULT(0);
+        }
+        WM_LBUTTONUP => {
+            with_hud_rt(|rt| rt.on_left_up(lparam));
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            with_hud_rt(|rt| rt.on_cancel_seek());
+            return LRESULT(0);
+        }
+        WM_DPICHANGED => {
+            with_hud_rt(|rt| rt.on_dpi_changed());
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

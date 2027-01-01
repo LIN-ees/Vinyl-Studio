@@ -507,8 +507,8 @@ impl WidgetApp {
             }
         }
         if self.cli.preview_drop_hover {
-            self.drop_hover_valid = true;
-            self.drop_hover_t = 1.0;
+            self.drop.hover_valid = true;
+            self.drop.hover_t = 1.0;
         }
         if self.cfg.plinth.is_sleeve() {
             self.sleeve.flipped = self.cli.sleeve_flipped;

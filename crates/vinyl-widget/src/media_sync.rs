@@ -1,12 +1,11 @@
 //! SMTC event synchronization, local custom cover overrides, restore chain, and seek handling.
 
-use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::cover_custom::{
     composite_alpha_over_matte, custom_cover_key, decode_bytes_safe_with_exif,
-    delete_custom_cover, load_custom_cover, resolve_custom_covers_dir, CustomCoverJob,
-    CustomCoverResult, CustomCoverScope, CustomCoverWorker, CUSTOM_COVER_SIZE,
+    delete_custom_cover, load_custom_cover, resolve_custom_covers_dir, CustomCoverScope,
+    CUSTOM_COVER_SIZE,
 };
 use crate::cover_hd::{read_cached_hd_jpeg, resolve_cover_cache_dir};
 use crate::palette::{extract_vinyl_palette, VinylPalette};
@@ -42,73 +41,11 @@ impl WidgetApp {
         }
     }
 
-    pub(crate) fn bump_cover_generation(&mut self) -> u64 {
-        self.cover_generation = self.cover_generation.wrapping_add(1);
-        self.cover_gen_atomic
-            .store(self.cover_generation, Ordering::Release);
-        self.cover_generation
-    }
-
-    pub(crate) fn dispatch_drop_cover(&mut self, path: std::path::PathBuf) {
-        if !self.smtc_state.has_session {
-            return;
-        }
-        let Some((key, scope)) = custom_cover_key(
-            &self.smtc_state.artist,
-            &self.smtc_state.title,
-            &self.smtc_state.album,
-        ) else {
-            return;
-        };
-        let generation = self.bump_cover_generation();
-        if self.custom_worker.is_none() {
-            let proxy = self.proxy.clone();
-            let gen_ref = std::sync::Arc::clone(&self.cover_gen_atomic);
-            self.custom_worker = Some(CustomCoverWorker::spawn(gen_ref, move |res| {
-                let _ = proxy.send_event(crate::WidgetEvent::CustomCoverReady(res));
-            }));
-        }
-        if let Some(ref w) = self.custom_worker {
-            w.enqueue(CustomCoverJob {
-                generation,
-                key,
-                scope,
-                path,
-            });
-        }
-    }
-
-    pub(crate) fn handle_custom_cover_ready(&mut self, res: CustomCoverResult) {
-        if res.generation != self.cover_generation {
-            return;
-        }
-        if let Some(ref s) = self.smtc {
-            s.send(SmtcCommand::CancelHdFetch);
-        }
-        self.active_custom_cover = Some((res.key, res.scope));
-        self.pending_swap = None;
-        self.smtc_palette = Some(res.palette);
-        if let Some(ref mut r) = self.renderer {
-            r.set_cover_and_palette_ex(res.size, &res.rgba, res.palette, true);
-        }
-        self.last_step = Instant::now();
-        self.next_frame = self.last_step;
-        self.sync_shell_state();
-        if self.currently_visible {
-            self.draw_now();
-        }
-        let hud_data = self.build_hud_data();
-        let ts = self.smtc_state.timeline_updated_ms;
-        if let Some(ref mut h) = self.hud {
-            h.update_data_if_visible(hud_data, ts);
-        }
-    }
-
     pub(crate) fn handle_restore_original_artwork(&mut self) {
-        let Some((key, _scope)) = self.active_custom_cover.take() else {
+        let Some((key, _scope)) = self.drop.active_custom_cover.take() else {
             return;
         };
-        self.bump_cover_generation();
+        self.drop.bump_generation();
         let _ = delete_custom_cover(&resolve_custom_covers_dir(), key);
         self.pending_swap = None;
         self.restore_from_cached_or_smtc(true);
@@ -183,7 +120,7 @@ impl WidgetApp {
             s.send(SmtcCommand::CancelHdFetch);
         }
         let pal = extract_vinyl_palette(&rgba, sz, sz);
-        self.active_custom_cover = Some((key, scope));
+        self.drop.active_custom_cover = Some((key, scope));
         self.smtc_palette = Some(pal);
         if self.cfg.plinth.is_sleeve() && self.sleeve.is_swapping() {
             self.pending_swap = Some((Some((sz, rgba)), pal, false));
@@ -207,13 +144,13 @@ impl WidgetApp {
             }
         }
         self.smtc_state = snap.clone();
-        let had_custom = self.active_custom_cover.is_some();
+        let had_custom = self.drop.active_custom_cover.is_some();
         if track_changed {
-            self.bump_cover_generation();
+            self.drop.bump_generation();
             if !snap.has_session {
                 self.last_smtc_cover = None;
             }
-            self.active_custom_cover = None;
+            self.drop.active_custom_cover = None;
         }
         if snap.has_session {
             self.motor.is_powered = snap.is_playing;
@@ -272,7 +209,7 @@ impl WidgetApp {
                 smtc_hash,
             });
         }
-        if self.active_custom_cover.is_some() {
+        if self.drop.active_custom_cover.is_some() {
             return;
         }
         if self.smtc_state.has_session {
@@ -314,7 +251,7 @@ impl WidgetApp {
 
     pub(crate) fn handle_smtc_cover_hd_upgrade(&mut self, size: u32, rgba: Vec<u8>) {
         // Never allow a late-arriving WinHTTP response to overwrite a user's custom cover!
-        if self.active_custom_cover.is_some() {
+        if self.drop.active_custom_cover.is_some() {
             return;
         }
         self.last_step = Instant::now();
@@ -336,7 +273,7 @@ impl WidgetApp {
 
     pub(crate) fn handle_smtc_cover_fallback(&mut self) {
         self.last_smtc_cover = None;
-        if self.active_custom_cover.is_some() {
+        if self.drop.active_custom_cover.is_some() {
             return;
         }
         self.last_step = Instant::now();
